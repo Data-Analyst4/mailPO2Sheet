@@ -1,0 +1,1863 @@
+// // // function updateLiveInventoryExtract() {
+// // //   const INVENTORY_SHEET_ID = "1f0qQ6s_I9pGw8IlYDHd5RQKX9FBzit6gV6VJ4kfGcpE"; // Your shared sheet ID
+// // //   const targetSheetName = "Inventory Engine";
+// // //   const month = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "MMMM");
+// // //   const sourceSheetName = "FG Stock " + month;
+
+// // //   const sourceSS = SpreadsheetApp.openById(INVENTORY_SHEET_ID);
+// // //   const sourceSheet = sourceSS.getSheetByName(sourceSheetName);
+// // //   if (!sourceSheet) throw new Error("❌ Sheet not found: " + sourceSheetName);
+
+// // //   const data = sourceSheet.getDataRange().getValues();
+// // //   const headers = data[1];  // Header is in 2nd row
+// // //   const todayDate = new Date().getDate(); // e.g., 6 for 6th August
+
+// // //   const descriptionCol = headers.indexOf("Description");
+// // //   if (descriptionCol === -1) throw new Error("❌ 'Description' column not found.");
+
+// // //   let chosenDayCol = -1;
+
+// // //   // Try today, then 1 day back, then 2 days back...
+// // //   for (let d = todayDate; d >= 1; d--) {
+// // //     const colIndex = headers.findIndex(h => parseInt(h) === d);
+// // //     if (colIndex === -1) continue;
+
+// // //     let found = false;
+// // //     for (let i = 2; i < data.length; i++) {
+// // //       const val = data[i][colIndex];
+// // //       if (typeof val === "number" && val > 0) {
+// // //         found = true;
+// // //         break;
+// // //       }
+// // //     }
+
+// // //     if (found) {
+// // //       chosenDayCol = colIndex;
+// // //       Logger.log("✅ Using inventory from day: " + d);
+// // //       break;
+// // //     }
+// // //   }
+
+// // //   if (chosenDayCol === -1) {
+// // //     throw new Error("⚠️ No inventory found for any day in this month!");
+// // //   }
+
+// // //   // Build output
+// // //   const output = [["SKU", "Current Inventory"]];
+// // //   for (let i = 2; i < data.length; i++) {
+// // //     const sku = data[i][descriptionCol];
+// // //     const qty = data[i][chosenDayCol];
+// // //     if (sku && typeof qty === "number" && qty > 0) {
+// // //       output.push([sku.toString().trim(), qty]);
+// // //     }
+// // //   }
+
+// // //   // Write to destination sheet
+// // //   const destSS = SpreadsheetApp.getActiveSpreadsheet();
+// // //   let targetSheet = destSS.getSheetByName(targetSheetName);
+// // //   if (!targetSheet) {
+// // //     targetSheet = destSS.insertSheet(targetSheetName);
+// // //   } else {
+// // //     targetSheet.clear();
+// // //   }
+
+// // //   targetSheet.getRange(1, 1, output.length, 2).setValues(output);
+// // // }
+
+
+
+
+// // // function readInventoryFromLiveSheet() {
+// // //   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Live Inventory Extract");
+// // //   if (!sheet) throw new Error("Live Inventory Extract sheet not found");
+
+// // //   const data = sheet.getDataRange().getValues();
+// // //   const inventory = {};
+// // //   for (let i = 1; i < data.length; i++) {
+// // //     const sku = data[i][0];
+// // //     const qty = data[i][1];
+// // //     if (sku) inventory[sku.toString().trim()] = Number(qty) || 0;
+// // //   }
+// // //   return inventory;
+// // // }
+
+
+// // function normalizeSKU(domain, vendorSkuOrDesc) {
+// //   const mapper = getSmartSKUMapper(); // reads "Tally SKU Mapper"
+// //   const v = (domain || "").toLowerCase();
+// //   const vs = (vendorSkuOrDesc || "").toLowerCase().trim();
+// //   if (mapper[v] && mapper[v][vs] && mapper[v][vs].inventory) {
+// //     return mapper[v][vs].inventory;   // <-- your Inventory Engine SKU
+// //   }
+// //   return (vendorSkuOrDesc || "").toString().trim(); // fallback
+// // }
+
+
+// // // new Scootsy city and state logic
+// // function extractCityStateFromScootsySubject(subject, from, cityStateMap) {
+// //   let city = "", state = "";
+// //   from = from.toLowerCase();
+
+// //   // ---------- CASE 1: FC Code based logic (e.g., GGNFC5)
+// //   const fcMatch = subject.match(/([A-Z]{2,4}FC\d+)-/);
+// //   if (fcMatch && (
+// //     from.includes("ggnpod") || from.includes("im.jaipur") || from.includes("pods.kolkata")
+// //   )) {
+// //     const fcCode = fcMatch[1];
+// //     const fcToCity = {
+// //       "GGNFC5": "Jhajjar",
+// //       "GGNFC9": "Gurgaon",
+// //       "CBEFC1": "Coimbatore",
+// //       "CHDFC1": "Chandigarh",
+// //       "MUMFC8": "Mumbai",
+      
+// //     };
+// //     city = fcToCity[fcCode] || fcCode;
+// //   }
+
+// //   // ---------- CASE 2: 3-letter code (fallback)
+// //   else {
+// //     const threeLetterCode = subject.substring(0, 3).toUpperCase(); // e.g., CBE
+// //     const codeToCity = {
+// //       "CBE": "Coimbatore",
+// //       "CHN": "Chennai",
+// //       "BLR": "Bangalore",
+// //       "HYD": "Hyderabad",
+// //       "KOC": "Kochi",
+// //       "PUN": "Pune",
+// //       "MUM": "Mumbai",
+// //       "DEL": "Delhi",
+// //       "GGN": "Gurgaon",
+// //       "AHM": "Ahmedabad",
+// //       "KOL": "Kolkata",
+// //       "LKO": "Lucknow",
+// //       "JPR": "Jaipur",
+// //       "Gau": "Guwahati",
+// //       "CHD": "Chandigarh",
+// //       "BLR": "Banglore",
+      
+// //     };
+// //     city = codeToCity[threeLetterCode] || "";
+// //   }
+
+// //   // Lookup state from city-state DB
+// //   if (city && cityStateMap[city.toLowerCase()]) {
+// //     state = cityStateMap[city.toLowerCase()];
+// //   }
+
+// //   return [capitalizeWords(city), capitalizeWords(state)];
+// // }
+
+
+// // function extractCityStateSmart(subject, body, from, cityStateMap) {
+// //   let domain = from.toLowerCase();
+// //   subject = subject || "";
+// //   body = body || "";
+// //   let city = "", state = "";
+
+// //   if (domain.includes("scootsy.com")) {
+// //   return extractCityStateFromScootsySubject(subject, from, cityStateMap);
+
+
+
+// //   } else if (domain.includes("handsontrades.com")) {
+// //     const match = subject.match(/PO_HOT\s+([A-Za-z\s]+)/i);
+// //     if (match && match[1]) {
+// //       city = match[1].trim().split(" ")[0];
+// //     }
+
+// //   } else if (domain.includes("bigbasket.com")) {
+// //     const match = subject.match(/Big\s*Basket\s+([A-Za-z]+)/i);
+// //     if (match && match[1]) {
+// //       city = match[1].trim();
+// //     }
+
+// //   } else if (domain.includes("zeptonow.com")) {
+// //     const shipping = extractShippingAddressFromBody(body);
+// //     return extractCityStateFromAddress(shipping, cityStateMap);
+// //   }
+
+// //   if (city && !state && cityStateMap[city.toLowerCase()]) {
+// //     state = capitalizeWords(cityStateMap[city.toLowerCase()]);
+// //   }
+
+// //   return [capitalizeWords(city), capitalizeWords(state)];
+// // }
+
+
+// // // Load city-state DB from sheet 'CityStateDB' (A: City/District, B: State)
+// // function getCityStateDB() {
+// //   var ss = SpreadsheetApp.getActiveSpreadsheet();
+// //   var dbSheet = ss.getSheetByName('CityStateDB');
+// //   if (!dbSheet) throw new Error('CityStateDB sheet not found!');
+// //   var db = dbSheet.getDataRange().getValues();
+// //   var cityStateMap = {};
+// //   for (var i = 1; i < db.length; i++) {
+// //     var city = db[i][0] ? db[i][0].toString().toLowerCase().trim() : "";
+// //     var state = db[i][1] ? db[i][1].toString().trim() : "";
+// //     if (city) cityStateMap[city] = state;
+// //   }
+// //   return cityStateMap;
+// // }
+
+// // // // Capitalize words (for display in Sheet2)
+// // // function capitalizeWords(str) {
+// // //   return (str || "").replace(/\b\w/g, function(l) { return l.toUpperCase(); });
+// // // }
+// // function capitalizeWords(str) {
+// //   return (str || "").replace(/\b\w/g, function(l) {
+// //     return l.toUpperCase();
+// //   });
+// // }
+
+// // // Extract city/state from any address, using DB for missing state
+// // function extractCityStateFromAddress(address, cityStateMap) {
+// //   if (!address) return ["", ""];
+// //   address = address.toLowerCase();
+
+// //   // Zepto-style: State-Pincode at end, e.g. "Maharashtra-412208"
+// //   var parts = address.split(',').map(function(x) { return x.trim(); });
+// //   var lastPart = parts[parts.length - 1];
+// //   if (lastPart && lastPart.includes('-')) {
+// //     var statePart = lastPart.split('-')[0].trim();
+// //     var city = parts.length > 1 ? parts[parts.length - 2] : "";
+// //     return [capitalizeWords(city), capitalizeWords(statePart)];
+// //   }
+
+// //   // Try city/district DB lookup (Handsontrades and fallback)
+// //   for (var city in cityStateMap) {
+// //     if (address.includes(city)) {
+// //       return [capitalizeWords(city), cityStateMap[city]];
+// //     }
+// //   }
+
+// //   // Direct state match as fallback (for rare/abbreviated formats)
+// //   var STATES = [
+// //     "andhra pradesh", "arunachal pradesh", "assam", "bihar", "chhattisgarh", "delhi", "goa", "gujarat",
+// //     "haryana", "himachal pradesh", "jharkhand", "karnataka", "kerala", "madhya pradesh", "maharashtra",
+// //     "manipur", "meghalaya", "mizoram", "nagaland", "odisha", "punjab", "rajasthan", "sikkim",
+// //     "tamil nadu", "telangana", "tripura", "uttar pradesh", "uttarakhand", "west bengal"
+// //   ];
+// //   for (var i = 0; i < STATES.length; i++) {
+// //     if (address.includes(STATES[i])) {
+// //       return ["", capitalizeWords(STATES[i])];
+// //     }
+// //   }
+// //   return ["", ""];
+// // }
+
+
+// // // ===== CONFIGURATION: UPDATE THESE! =====
+// // const INVENTORY_SHEET_ID = "1f0qQ6s_I9pGw8IlYDHd5RQKX9FBzit6gV6VJ4kfGcpE"; // e.g. "1aBcD3Fxyz..."
+// // const INVENTORY_SHEET_NAME = "FG Stock August";     // Case-sensitive tab name
+
+
+// // function getQCommName(domain) {
+// //   domain = domain.toLowerCase();
+// //   if (domain.includes("zeptonow.com")) return "Zepto";
+// //   if (domain.includes("handsontrades.com")) return "HandsonTrades";
+// //   if (domain.includes("scootsy.com")) return "Scootsy";
+// //   if (domain.includes("bigbasket.com")) return "BigBasket";
+// //   return "";
+// // }
+
+// // function calculateTotalAmount(qty, price, cgst, sgst, igst, cess) {
+// //   var base = qty * price;
+// //   var gst = base * ((Number(cgst) + Number(sgst) + Number(igst)) / 100);
+// //   var total = base + gst + (Number(cess) || 0);
+// //   return total;
+// // }
+// // function extractShippingAddressFromBody(body) {
+// //   var lines = body.split("\n");
+// //   for (var i = 0; i < lines.length; i++) {
+// //     if (lines[i].toLowerCase().indexOf("shipping address") > -1) {
+// //       var parts = lines[i].split(":");
+// //       if (parts.length > 1) return parts.slice(1).join(":").trim();
+// //       else if (i + 1 < lines.length) return lines[i + 1].trim();
+// //     }
+// //   }
+// //   return "";
+// // }
+
+
+
+// // // extract Expiry data from Zepto mails body
+// // function extractExpiryDateFromBody(body) {
+// //   var match = body.match(/Expiry Date:\s*(\d{4}-\d{2}-\d{2})/i);
+// //   return match ? match[1] : "";
+// // }
+
+// // // pdf to text
+// // function getExpiryFromAnyPdf(pdfFileIds) {
+// //   if (!pdfFileIds || pdfFileIds.length === 0) return "";
+// //   for (var i = 0; i < pdfFileIds.length; i++) {
+// //     try {
+// //       var out = extractPoExpiryAndSaveText(pdfFileIds[i]); // your OCR function
+// //       if (out && typeof out === 'string' && !out.startsWith('❌')) {
+// //         return out; // already formatted dd-MM-yyyy
+// //       }
+// //     } catch (e) {
+// //       Logger.log("OCR error on PDF " + pdfFileIds[i] + ": " + e);
+// //     }
+// //   }
+// //   return ""; // nothing parsable
+// // }
+
+
+// // // ====== MAIN SCRIPT ======
+// // function fetchPOsFromGmail() {
+// //   // // Step 1: Update the Live Inventory Extract from Inventory Sheet
+// //   // updateLiveInventoryExtract();
+
+// //   // // Step 2: Read updated inventory into memory
+// //   // const inventory = readInventoryFromLiveSheet();
+// //   // Read Engine availability (policy-adjusted)
+// //   const availability = getEngineAvailabilityMap();
+
+// //   const DRIVE_PARENT_FOLDER_ID = "1uzctt76TUhadJbb-3DVAh0ufMEWiGuub";
+// //   const LOG_SHEET = "Sheet1";
+// //   const SHEET2 = "Sheet2";
+
+  
+
+// //   let ss = SpreadsheetApp.getActiveSpreadsheet();
+// //   let logSheet = ss.getSheetByName(LOG_SHEET);
+// //   if (!logSheet) {
+// //     logSheet = ss.insertSheet(LOG_SHEET);
+// //     logSheet.appendRow([
+// //       "Date", "Sender", "PO Number", "PDF Link", "Excel Link", "Revision Status", "Expiry Date"
+// //     ]);
+// //   }
+// //   let sheet2 = ss.getSheetByName(SHEET2);
+// //   if (!sheet2) {
+// //     sheet2 = ss.insertSheet(SHEET2);
+// //     sheet2.appendRow([
+// //       "PO Date","PO No","Expiry Date","Q Comm Name","Item Code","Product Description","HSN",
+// //       "Basic Cost Price","CGST","SGST","IGST %","PO Quantity",
+// //       "Dispatch Qty","Box","MRP","PO Amt","Dispatch Amt","City","State",
+// //       "Availability","Remarks"
+// //     ]);
+// //   }
+
+// //   // ---- Read inventory from SHARED SHEET (by ID)
+// //   // var inventory = readInventory(INVENTORY_SHEET_ID, INVENTORY_SHEET_NAME);
+// //   // ======= LOAD CITY STATE MAP HERE =======
+// //   var cityStateMap = getCityStateDB();
+
+// //   const parentFolder = DriveApp.getFolderById(DRIVE_PARENT_FOLDER_ID);
+// //   let lastRow = logSheet.getLastRow();
+// //   let existingPOs = [];
+// //   if (lastRow > 1) {
+// //     existingPOs = logSheet.getRange(2, 3, lastRow - 1, 1).getValues().flat();
+// //   }
+
+// //   const query = `is:unread has:attachment`;
+// //   const threads = GmailApp.search(query);
+
+// //   threads.forEach(thread => {
+// //     thread.getMessages().forEach(msg => {
+// //       if (!msg.isUnread()) return;
+// //       const from = msg.getFrom().toLowerCase();
+// //       const subject = msg.getSubject() || "";
+// //       const body = msg.getPlainBody() || "";
+// //       const expiryDate = extractExpiryDateFromBody(body);
+
+// //       const shippingAddress = extractShippingAddressFromBody(body);  // REQUIRED for Zepto & others
+
+// //       const dateObj = msg.getDate();
+// //       const dateStr = Utilities.formatDate(dateObj, Session.getScriptTimeZone(), "yyyy-MM-dd");
+// //       // let shippingAddress = extractShippingAddressFromBody(body);
+// //       // let [mailCity, mailState] = extractCityStateFromAddress(shippingAddress);
+// //       // replace for above 
+// //       let [mailCity, mailState] = extractCityStateSmart(subject, body, from, cityStateMap);
+
+// //       let poNumber = extractPONumber(subject, body, from);
+// //       if (poNumber === "NOT FOUND") {
+// //         Logger.log('No PO found in this email, skipping: ' + subject);
+// //         return;
+// //       }
+// //       let senderFolders = parentFolder.getFoldersByName(from);
+// //       let senderFolder = senderFolders.hasNext() ? senderFolders.next() : parentFolder.createFolder(from);
+// //       let dateFolders = senderFolder.getFoldersByName(dateStr);
+// //       let dateFolder = dateFolders.hasNext() ? dateFolders.next() : senderFolder.createFolder(dateStr);
+// //       let poFolders = dateFolder.getFoldersByName(poNumber);
+// //       let poFolder = poFolders.hasNext() ? poFolders.next() : dateFolder.createFolder(poNumber);
+
+
+// //       // updated
+// //       // before the attachments loop
+// //       let pdfLinks = [], excelLinks = [], excelFileIds = [], pdfFileIds = [];
+
+// //       msg.getAttachments({includeInlineImages: false}).forEach(att => {
+// //         let ext = att.getName().split('.').pop().toLowerCase();
+// //         if (!att || typeof att.getName !== 'function' || att.getBytes().length === 0) return;
+
+// //         let file;
+// //         try { file = poFolder.createFile(att); }
+// //         catch (e) { Logger.log("Failed to create file: " + att.getName() + " | " + e); return; }
+
+// //         const fileUrl = file.getUrl();
+// //         if (ext === "pdf") {
+// //           pdfLinks.push(fileUrl);
+// //           pdfFileIds.push(file.getId()); // <-- NEW: keep ID for OCR
+// //         }
+// //         if (["xlsx","xls","csv"].includes(ext)) {
+// //           excelLinks.push(fileUrl);
+// //           try {
+// //             let sheetId = convertFileToGoogleSheet(file);
+// //             excelFileIds.push(sheetId);
+// //           } catch (e) {
+// //             Logger.log("Conversion failed for " + att.getName() + ": " + e);
+// //           }
+// //         }
+// //       });
+
+// //       // Write PO summary to Sheet1
+// //       let pdfLink = pdfLinks.join(", ");
+// //       let excelLink = excelLinks.join(", ");
+// //       let status = existingPOs.includes(poNumber) ? "Revised" : "Original";
+// //       // const expiryDate = extractExpiryDateFromBody(body)
+// //       logSheet.appendRow([
+// //         dateStr, from, poNumber, pdfLink, excelLink, status,expiryDate
+// //       ]);
+// //       existingPOs.push(poNumber);
+
+      
+// //       if (from.includes("scootsy.com")) {
+// //       excelFileIds.forEach(fileId => {
+// //         processScootsyExcelToSheet2(
+// //           dateStr, poNumber, fileId, SHEET2,
+// //           from,
+// //           mailCity,
+// //           mailState,
+// //           availability,
+// //           inventory,
+// //           shippingAddress,
+// //           cityStateMap,
+// //           expiryDate
+// //         );
+// //       });
+// //       } else if (from.includes("zeptonow.com")) {
+// //         const expiryDate = extractExpiryDateFromBody(body);  // ✅ Extract expiry date from email body
+// //         excelFileIds.forEach(fileId => {
+// //           processZeptoCSVToSheet2(
+// //             dateStr,
+// //             poNumber,
+// //             fileId,
+// //             SHEET2,
+// //             from,
+// //             mailCity,
+// //             mailState,
+// //             inventory,
+// //             cityStateMap,
+// //             expiryDate  // ✅ Pass expiry date into the processor
+// //           );
+// //         });
+// //       } else if (from.includes("handsontrades.com")) {
+// //         // NEW: try to read expiry from attached PDFs via OCR
+// //         const hotExpiry = getExpiryFromAnyPdf(pdfFileIds) || "Not Available";
+// //         excelFileIds.forEach(fileId => {
+// //           processHandsontradeExcelToSheet2(dateStr, poNumber, fileId, SHEET2, from, mailCity, mailState, inventory, shippingAddress, cityStateMap, hotExpiry);
+// //         });
+// //       } else if (from.includes("bigbasket.com")) {
+// //         excelFileIds.forEach(fileId => {
+// //           processBigBasketExcelToSheet2(dateStr, poNumber, fileId, SHEET2, from, mailCity, mailState, inventory, shippingAddress, cityStateMap,expiryDate);
+
+// //         });
+// //       }
+// //       msg.markRead();
+// //     });
+// //   });
+// // }
+
+// // /** Ensure "Internal SKU" exists right after "Product Description" in Sheet2 */
+// // function ensureSheet2InternalCol(SHEET2) {
+// //   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET2);
+// //   if (!sh) return;
+// //   const lastCol = sh.getLastColumn();
+// //   const headers = sh.getRange(1,1,1,lastCol).getValues()[0].map(h => String(h||'').trim());
+// //   const descIdx = headers.indexOf('Product Description');
+// //   if (descIdx === -1) return; // your Sheet2 header must include Product Description
+// //   if (headers.indexOf('Internal SKU') === -1) {
+// //     sh.insertColumnAfter(descIdx + 1);        // 1-based in Sheets
+// //     sh.getRange(1, descIdx + 2).setValue('Internal SKU');
+// //   }
+// // }
+
+// // /** Tolerant header finder for vendor files (works with label variants) */
+// // function findHeaderIndex(headerRow, labels) {
+// //   const norm = s => String(s||'').toLowerCase().replace(/\s+/g,'');
+// //   const H = headerRow.map(norm);
+// //   for (const label of labels) {
+// //     const i = H.indexOf(norm(label));
+// //     if (i !== -1) return i;
+// //   }
+// //   return -1;
+// // }
+
+// // /** Decide one PO-level Remarks after scanning all lines */
+// // function getPoRemarks({poTotalAmountSum, anyHold, allAvailable}, minAmount) {
+// //   if (poTotalAmountSum < (minAmount || 5000)) return 'Cancel';
+// //   if (anyHold) return 'Hold';
+// //   if (allAvailable) return 'Dispatch';
+// //   return 'Review';
+// // }
+
+// // /** Fast batch write to Sheet2 */
+// // function appendRowsBatch(SHEET2, rows) {
+// //   if (!rows || rows.length === 0) return;
+// //   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET2);
+// //   const start = sh.getLastRow() + 1;
+// //   sh.getRange(start, 1, rows.length, rows[0].length).setValues(rows);
+// // }
+
+
+
+
+// // // Function to format date as dd-mm-yyyy
+// // function formatDate(date) {
+// //   const parsedDate = new Date(date);
+  
+// //   if (isNaN(parsedDate)) {
+// //     Logger.log("Invalid date format: " + date);
+// //     return "";
+// //   }
+  
+// //   const day = String(parsedDate.getDate()).padStart(2, '0');  // Get day with leading zero if needed
+// //   const month = String(parsedDate.getMonth() + 1).padStart(2, '0');  // Get month (0-indexed, so add 1)
+// //   const year = parsedDate.getFullYear();  // Get year
+  
+// //   return `${day}-${month}-${year}`;  // Format date as dd-mm-yyyy
+// // }
+
+// // // Helper function to extract PO date and format it in dd-mm-yyyy
+// // function formatPODate(poDate) {
+// //   return formatDate(poDate);  // Reuse the formatDate function for PO date
+// // }
+
+// // function extractExpiryDateFromScootsy(file) {
+// //   const sheet = file.getSheetByName('Report');
+// //   const lastRow = sheet.getLastRow();
+// //   const targetRow = 7;  // The row where the expiry date is expected
+// //   const expiryDateColumn = 19;  // Column 19 is where expiry date is initially expected
+// //   let expiryDate = "";
+
+// //   // Try to get the expiry date from the expected location (row 7, column 19)
+// //   expiryDate = sheet.getRange(targetRow, expiryDateColumn).getValue();
+
+// //   if (expiryDate && isValidDate(expiryDate)) {
+// //     Logger.log("Expiry Date found in expected location: " + expiryDate);
+// //     return formatDate(expiryDate); // Return the expiry date in dd-mm-yyyy format
+// //   }
+
+// //   // If not found in the expected location, search in other columns and rows
+// //   Logger.log("❌ Expiry Date not found in expected column and row, searching other columns and rows...");
+
+// //   // Loop through all rows and columns to search for the expiry date
+// //   for (let row = 1; row <= lastRow; row++) {
+// //     for (let col = 1; col <= sheet.getLastColumn(); col++) {
+// //       expiryDate = sheet.getRange(row, col).getValue();
+      
+// //       // Check if the value is a valid date
+// //       if (expiryDate && isValidDate(expiryDate)) {
+// //         Logger.log("Expiry Date found at row " + row + ", column " + col + ": " + expiryDate);
+// //         return expiryDate;  // Return the first valid expiry date found
+// //       }
+// //     }
+// //   }
+
+// //   // If no expiry date is found, send an email notification and return empty string
+// //   Logger.log("❌ Expiry Date not found in any column and row.");
+// //   MailApp.sendEmail("data-analyst@toyokombucha.com", "Scootsy PO Format Change", 
+// //                     "Expiry Date column missing or data not found in the new format. The format may have changed.");
+// //   return "";  // Return empty string if no valid expiry date is found
+// // }
+
+// // // Helper function to validate if the expiry date is a valid date format
+// // function isValidDate(date) {
+// //   // Check if the date is a valid date object
+// //   const parsedDate = new Date(date);
+// //   return !isNaN(parsedDate.getTime());
+// // }
+
+
+
+
+// // // updated scootsy
+// // function processScootsyExcelToSheet2(
+// //   dateStr, poNumber, sheetId, SHEET2, domain, mailCity, mailState, inventory, mailShippingAddress, cityStateMap, expiryDate
+// // ) {
+// //   // Ensure Internal SKU column exists in Sheet2
+// //   ensureSheet2InternalCol(SHEET2);
+
+// //   const ss = SpreadsheetApp.openById(sheetId);
+// //   const data = ss.getSheets()[0].getDataRange().getValues();
+
+// //   // Find header row dynamically
+// //   let headerRowIndex = -1;
+// //   for (let i = 0; i < Math.min(30, data.length); i++) {
+// //     const row = data[i];
+// //     if (row.indexOf('Item Code') > -1 && row.indexOf('HSN Code') > -1 && row.indexOf('Qty') > -1) {
+// //       headerRowIndex = i; break;
+// //     }
+// //   }
+// //   if (headerRowIndex === -1) { Logger.log('No header in Scootsy!'); return; }
+// //   const header = data[headerRowIndex];
+
+// //   const idx = {
+// //     itemCode: findHeaderIndex(header, ['Item Code','SKU Code']),
+// //     description: findHeaderIndex(header, ['Item Desc','Product Description','Description']),
+// //     hsn: findHeaderIndex(header, ['HSN Code','HSN','HSNCode']),
+// //     qty: findHeaderIndex(header, ['Qty','Quantity']),
+// //     mrp: findHeaderIndex(header, ['MRP']),
+// //     cost: findHeaderIndex(header, ['Unit Base Cost (INR)','Basic Cost','Basic Cost Price']),
+// //     cgst: findHeaderIndex(header, ['CGST']),
+// //     sgst: findHeaderIndex(header, ['SGST/UGST','SGST']),
+// //     igst: findHeaderIndex(header, ['IGST']),
+// //     poTotalAmount: findHeaderIndex(header, ['Total (INR)','Total Amount','Total Value']),
+// //     shippingAddress: findHeaderIndex(header, ['Shipping Address','Ship To Address','Address']),
+// //     city: findHeaderIndex(header, ['City']),
+// //     state: findHeaderIndex(header, ['State'])
+// //   };
+
+// //   const portal = vendorFromDomain(domain); // "Scootsy"
+// //   if (!expiryDate) { try { expiryDate = extractExpiryDateFromScootsy(ss); } catch(e) { expiryDate = ''; } }
+
+// //   // === Get Engine availability once per PO
+// //   const availabilityMap = getEngineAvailabilityMap();
+// //   // let rows = [], poLines = [], poTotalAmountSum = 0, anyHold = false, allAvailable = true;
+// //   let rows = [], poLines = [], poTotalAmountSum = 0;
+
+// //   // let rows = [];
+// //   // let poTotalAmountSum = 0, anyHold = false, allAvailable = true;
+
+// //   // === NEW: collect lines to commit on Dispatch
+// //   // const poLines = []; // [{ sku: internalSku, qty: poQty }]
+
+// //   for (let r = headerRowIndex + 1; r < data.length; r++) {
+// //     const row = data[r];
+// //     if (idx.itemCode === -1 || idx.qty === -1) continue;
+// //     if (!row[idx.itemCode] || !row[idx.qty]) continue;
+
+// //     const poQty = Number(row[idx.qty]);
+// //     const dispatchQty = Math.floor(poQty / 6) * 6;
+// //     const box = dispatchQty / 6;
+// //     const basicCostPrice = Number(row[idx.cost]) || 0;
+// //     const cgst = Number(row[idx.cgst]) || 0;
+// //     const sgst = Number(row[idx.sgst]) || 0;
+// //     const igst = Number(row[idx.igst]) || 0;
+// //     const dispatchAmt = calculateTotalAmount(dispatchQty, basicCostPrice, cgst, sgst, igst, 0);
+
+// //     const sku = row[idx.itemCode];
+// //     const available = (inventory[sku] !== undefined && inventory[sku] >= poQty) ? 'Available' : 'Hold';
+// //     anyHold      = anyHold || (available !== 'Available');
+// //     allAvailable = allAvailable && (available === 'Available');
+// //     // updated
+// //     // Normalize to your internal Inventory SKU
+// //     // const vendorSkuRaw = (idx.description !== -1) ? (row[idx.description] || '') : (row[idx.itemCode] || '');
+// //     // const internalSku  = normalizeSKU(domain, vendorSkuRaw) || String(row[idx.itemCode] || '').trim();
+
+// //     // // Lookup policy-adjusted quantity from the Engine
+// //     // const availQty = availability[internalSku] || 0;
+
+// //     // // Line-level Availability label (exact wording you requested)
+// //     // const available = (availQty >= poQty) ? 'Available' : 'Not Available';
+
+// //     poTotalAmountSum += Number(row[idx.poTotalAmount]) || 0;
+
+// //     // City/State
+// //     let city = (idx.city !== -1 && row[idx.city]) ? String(row[idx.city]).trim() : '';
+// //     let state= (idx.state!== -1 && row[idx.state])? String(row[idx.state]).trim(): '';
+// //     const ship = (idx.shippingAddress !== -1 && row[idx.shippingAddress]) ? row[idx.shippingAddress] : '';
+// //     if (!city || !state) {
+// //       const addr = ship || mailShippingAddress || (mailCity + ', ' + mailState) || '';
+// //       const ex = extractCityStateFromAddress(addr, cityStateMap);
+// //       if (!city)  city  = ex[0];
+// //       if (!state) state = ex[1];
+// //     }
+
+// //     // Mapping
+// //     const vendorSkuRaw = (idx.description !== -1) ? (row[idx.description] || '') : '';
+// //     const internalSku  = resolveInternalSku(portal, vendorSkuRaw, `Scootsy po:${poNumber}`);
+
+// //     rows.push([
+// //       dateStr, poNumber, expiryDate, getQCommName(domain),
+// //       row[idx.itemCode],
+// //       vendorSkuRaw, internalSku,
+// //       row[idx.hsn],
+// //       basicCostPrice, cgst, sgst, igst,
+// //       poQty, dispatchQty, box,
+// //       row[idx.mrp], row[idx.poTotalAmount], dispatchAmt,
+// //       city, state,
+// //       available,
+// //       '' // Remarks later
+// //     ]);
+// //   }
+
+// //   const remarks = getPoRemarks({poTotalAmountSum, anyHold, allAvailable}, 5000);
+// //   rows.forEach(r => r[21] = remarks);
+
+// //   appendRowsBatch(SHEET2, rows);
+// //   // Apply Dispatch to Engine + Daily Dispatch sheet
+// //   // applyDispatchToEngine(poLines, new Date());
+// //   // Apply dispatch + daily dispatch logging
+// //   applyDispatchToEngine(poLines, new Date());
+// //   writeDailyDispatch(poNumber, poLines, new Date());
+
+// //   // Generate Excel for this dispatch PO
+// //   generateDispatchExcel(poNumber, poLines);
+
+// // }
+
+
+
+
+
+// // // updated zepto
+// // function processZeptoCSVToSheet2(
+// //   dateStr, poNumber, sheetId, SHEET2, domain, mailCity, mailState, inventory, cityStateMap, expiryDate
+// // ) {
+// //   ensureSheet2InternalCol(SHEET2);
+
+// //   const ss = SpreadsheetApp.openById(sheetId);
+// //   const sh = ss.getSheets()[0];
+// //   const data = sh.getDataRange().getValues();
+// //   const header = data[0];
+
+// //   const idx = {
+// //     poDate: findHeaderIndex(header, ['PoDate']),
+// //     poNo:   findHeaderIndex(header, ['PoNumber']),
+// //     itemCode: findHeaderIndex(header, ['MaterialCode','Item Code','SKU Code']),
+// //     description: findHeaderIndex(header, ['SkuDesc','Item Desc','Product Description','Description']),
+// //     hsn: findHeaderIndex(header, ['HSN','HSN Code','HSNCode']),
+// //     cost: findHeaderIndex(header, ['UnitBaseCost','Basic Cost','Basic Cost Price','Unit Base Cost (INR)']),
+// //     cgst: findHeaderIndex(header, ['CGSTPercentage','CGST %','CGST']),
+// //     sgst: findHeaderIndex(header, ['SGSTPercentage','SGST %','SGST','SGST/UGST']),
+// //     igst: findHeaderIndex(header, ['IGSTPercentage','IGST %','IGST']),
+// //     qty:  findHeaderIndex(header, ['Quantity','Qty']),
+// //     mrp:  findHeaderIndex(header, ['MRP']),
+// //     poTotalAmount: findHeaderIndex(header, ['PoTotalAmount','Total Amount','Total (INR)','Total Value']),
+// //     shippingAddress: findHeaderIndex(header, ['Shipping Address','Ship To Address','Address']),
+// //     city: findHeaderIndex(header, ['City']),
+// //     state: findHeaderIndex(header, ['State'])
+// //   };
+
+// //   const portal = vendorFromDomain(domain); // "Zepto"
+
+// //   let rows = [];
+// //   let poTotalAmountSum = 0, anyHold = false, allAvailable = true;
+
+// //   for (let i = 1; i < data.length; i++) {
+// //     const row = data[i];
+// //     if (idx.itemCode === -1 || idx.qty === -1) continue;
+// //     if (!row[idx.itemCode] || !row[idx.qty]) continue;
+
+// //     const poQty = Number(row[idx.qty]);
+// //     const dispatchQty = Math.floor(poQty / 6) * 6;
+// //     const box = dispatchQty / 6;
+// //     const basicCostPrice = Number(row[idx.cost]) || 0;
+// //     const cgst = Number(row[idx.cgst]) || 0;
+// //     const sgst = Number(row[idx.sgst]) || 0;
+// //     const igst = Number(row[idx.igst]) || 0;
+// //     const dispatchAmt = calculateTotalAmount(dispatchQty, basicCostPrice, cgst, sgst, igst, 0);
+
+// //     const sku = row[idx.itemCode];
+// //     const available = (inventory[sku] !== undefined && inventory[sku] >= poQty) ? 'Available' : 'Hold';
+// //     anyHold      = anyHold || (available !== 'Available');
+// //     allAvailable = allAvailable && (available === 'Available');
+
+// //     poTotalAmountSum += Number(row[idx.poTotalAmount]) || 0;
+
+// //     // City/State
+// //     let city = (idx.city !== -1 && row[idx.city]) ? String(row[idx.city]).trim() : '';
+// //     let state= (idx.state!== -1 && row[idx.state])? String(row[idx.state]).trim(): '';
+// //     const ship = (idx.shippingAddress !== -1 && row[idx.shippingAddress]) ? row[idx.shippingAddress] : '';
+// //     if (!city || !state) {
+// //       const addr = ship || (mailCity + ', ' + mailState);
+// //       const ex = extractCityStateFromAddress(addr, cityStateMap);
+// //       if (!city)  city  = ex[0];
+// //       if (!state) state = ex[1];
+// //     }
+
+// //     // Mapping
+// //     const vendorSkuRaw = (idx.description !== -1) ? (row[idx.description] || '') : '';
+// //     const internalSku  = resolveInternalSku(portal, vendorSkuRaw, `Zepto po:${poNumber}`);
+
+// //     rows.push([
+// //       row[idx.poDate] || dateStr,                 // PO Date
+// //       row[idx.poNo]   || poNumber,                // PO No
+// //       expiryDate,                                  // Expiry Date (passed from email body)
+// //       getQCommName(domain),                        // Q Comm Name
+// //       row[idx.itemCode],                           // Item Code
+// //       vendorSkuRaw,                                // Product Description (vendor)
+// //       internalSku,                                 // Internal SKU (mapped)
+// //       row[idx.hsn],                                // HSN
+// //       basicCostPrice, cgst, sgst, igst,            // Costs/Taxes
+// //       poQty, dispatchQty, box,                     // Qty/Box
+// //       row[idx.mrp], row[idx.poTotalAmount],        // MRP / PO Amt
+// //       dispatchAmt,                                 // Dispatch Amt
+// //       city, state,                                 // City/State
+// //       available,                                   // Availability
+// //       ''                                           // Remarks (fill later)
+// //     ]);
+// //   }
+
+// //   const remarks = getPoRemarks({poTotalAmountSum, anyHold, allAvailable}, 5000);
+// //   rows.forEach(r => r[21] = remarks); // 22nd column (0-based 21)
+
+// //   appendRowsBatch(SHEET2, rows);
+// // }
+
+
+// // // updated handsontrade
+// // function processHandsontradeExcelToSheet2(
+// //   dateStr, poNumber, sheetId, SHEET2, domain, mailCity, mailState, inventory, mailShippingAddress, cityStateMap,expiryDate
+// // ) {
+// //   ensureSheet2InternalCol(SHEET2);
+
+// //   const ss = SpreadsheetApp.openById(sheetId);
+// //   const sh = ss.getSheets()[0];
+// //   const data = sh.getDataRange().getValues();
+// //   const header = data[0];
+
+// //   const idx = {
+// //     itemCode: findHeaderIndex(header, ['Item Code','SKU Code']),
+// //     description: findHeaderIndex(header, ['Product Description','Item Desc','Description']),
+// //     hsn: findHeaderIndex(header, ['HSN Code','HSN','HSNCode']),
+// //     cost: findHeaderIndex(header, ['Basic Cost Price','Basic Cost','Unit Base Cost (INR)']),
+// //     cgst: findHeaderIndex(header, ['CGST %','CGST']),
+// //     sgst: findHeaderIndex(header, ['SGST %','SGST','SGST/UGST']),
+// //     igst: findHeaderIndex(header, ['IGST %','IGST']),
+// //     qty:  findHeaderIndex(header, ['Quantity','Qty']),
+// //     mrp:  findHeaderIndex(header, ['MRP']),
+// //     poTotalAmount: findHeaderIndex(header, ['Total Amount','Total (INR)','Total Value']),
+// //     shippingAddress: findHeaderIndex(header, ['Shipping Address','Ship To Address','Address']),
+// //     city: findHeaderIndex(header, ['City']),
+// //     state: findHeaderIndex(header, ['State'])
+// //   };
+
+// //   const portal = vendorFromDomain(domain); // "Hands on Trade"
+
+// //   let rows = [];
+// //   let poTotalAmountSum = 0, anyHold = false, allAvailable = true;
+// //   // const expiryDate = 'done later'; // TODO: if you have logic, plug here
+
+// //   for (let i = 1; i < data.length; i++) {
+// //     const row = data[i];
+// //     if (idx.itemCode === -1 || idx.qty === -1) continue;
+// //     if (!row[idx.itemCode] || !row[idx.qty]) continue;
+
+// //     const poQty = Number(row[idx.qty]);
+// //     const dispatchQty = Math.floor(poQty / 6) * 6;
+// //     const box = dispatchQty / 6;
+// //     const basicCostPrice = Number(row[idx.cost]) || 0;
+// //     const cgst = Number(row[idx.cgst]) || 0;
+// //     const sgst = Number(row[idx.sgst]) || 0;
+// //     const igst = Number(row[idx.igst]) || 0;
+// //     const dispatchAmt = calculateTotalAmount(dispatchQty, basicCostPrice, cgst, sgst, igst, 0);
+
+// //     const sku = row[idx.itemCode];
+// //     const available = (inventory[sku] !== undefined && inventory[sku] >= poQty) ? 'Available' : 'Hold';
+// //     anyHold      = anyHold || (available !== 'Available');
+// //     allAvailable = allAvailable && (available === 'Available');
+
+// //     poTotalAmountSum += Number(row[idx.poTotalAmount]) || 0;
+
+// //     // City/State
+// //     let city = (idx.city !== -1 && row[idx.city]) ? String(row[idx.city]).trim() : '';
+// //     let state= (idx.state!== -1 && row[idx.state])? String(row[idx.state]).trim(): '';
+// //     const ship = (idx.shippingAddress !== -1 && row[idx.shippingAddress]) ? row[idx.shippingAddress] : '';
+// //     if (!city || !state) {
+// //       const addr = ship || mailShippingAddress || (mailCity + ', ' + mailState) || '';
+// //       const ex = extractCityStateFromAddress(addr, cityStateMap);
+// //       if (!city)  city  = ex[0];
+// //       if (!state) state = ex[1];
+// //     }
+
+// //     // Mapping
+// //     const vendorSkuRaw = (idx.description !== -1) ? (row[idx.description] || '') : '';
+// //     const internalSku  = resolveInternalSku(portal, vendorSkuRaw, `HOT po:${poNumber}`);
+
+// //     rows.push([
+// //       dateStr, poNumber, expiryDate, getQCommName(domain),
+// //       row[idx.itemCode],
+// //       vendorSkuRaw, internalSku,
+// //       row[idx.hsn],
+// //       basicCostPrice, cgst, sgst, igst,
+// //       poQty, dispatchQty, box,
+// //       row[idx.mrp], row[idx.poTotalAmount], dispatchAmt,
+// //       city, state,
+// //       available,
+// //       '' // Remarks later
+// //     ]);
+// //   }
+
+// //   const remarks = getPoRemarks({poTotalAmountSum, anyHold, allAvailable}, 5000);
+// //   rows.forEach(r => r[21] = remarks);
+
+// //   appendRowsBatch(SHEET2, rows);
+// // }
+
+
+// // // expiry date for bb
+// // // Function to extract and format PO expiry date for BigBasket
+// // function extractPOExpiryDateFromBigBasket(sheet) {
+// //   // Extract the PO expiry date from the H column and 18th row (1-based index)
+// //   const expiryDate = sheet.getRange(18, 8).getValue();  // H column, 18th row
+
+// //   // Check if expiryDate is a valid date
+// //   if (!expiryDate || isNaN(new Date(expiryDate))) {
+// //     Logger.log("❌ Invalid expiry date format in the BigBasket PO document.");
+// //     return "";
+// //   }
+
+// //   // Use the existing formatDate function to convert to dd-mm-yyyy
+// //   const formattedExpiryDate = formatDate(expiryDate);
+
+// //   // Check if the format matches the expected format
+// //   const expectedFormat = "dd-MMM-yyyy";  // Example format: 06/Aug/2025
+// //   const currentFormat = Utilities.formatDate(new Date(expiryDate), Session.getScriptTimeZone(), "dd-MMM-yyyy");
+  
+// //   if (currentFormat !== formattedExpiryDate) {
+// //     // Send an email notification if the format has changed
+// //     MailApp.sendEmail("data-analyst@toyokombucha.com", 
+// //                       "BigBasket PO Expiry Date Format Change Detected", 
+// //                       `The BigBasket PO Expiry Date format has changed. Expected format: ${expectedFormat}, but found: ${currentFormat}.`);
+// //   }
+  
+// //   return formattedExpiryDate;
+// // }
+
+
+// // // Process BigBasket PO expiry date and handle its format
+// // function processBigBasketPOExpiryDate(sheet) {
+// //   const formattedExpiryDate = extractPOExpiryDateFromBigBasket(sheet);
+  
+// //   if (formattedExpiryDate) {
+// //     Logger.log("Formatted Expiry Date for BigBasket PO: " + formattedExpiryDate);
+// //   } else {
+// //     Logger.log("No expiry date found or invalid format.");
+// //   }
+// // }
+
+
+// // // updated big basket
+// // function processBigBasketExcelToSheet2(
+// //   dateStr, poNumber, sheetId, SHEET2, domain, mailCity, mailState, inventory, mailShippingAddress, cityStateMap, expiryDate
+// // ) {
+// //   ensureSheet2InternalCol(SHEET2);
+
+// //   const ss = SpreadsheetApp.openById(sheetId);
+// //   const sh = ss.getSheets()[0];
+// //   const data = sh.getDataRange().getValues();
+
+// //   // Find header row
+// //   let headerRowIndex = -1;
+// //   for (let i = 0; i < Math.min(30, data.length); i++) {
+// //     const row = data[i];
+// //     if (row.indexOf('SKU Code') > -1 && row.indexOf('Description') > -1) {
+// //       headerRowIndex = i; break;
+// //     }
+// //   }
+// //   if (headerRowIndex === -1) { Logger.log('BigBasket header missing!'); return; }
+// //   const header = data[headerRowIndex];
+
+// //   const idx = {
+// //     itemCode: findHeaderIndex(header, ['SKU Code','Item Code','MaterialCode']),
+// //     description: findHeaderIndex(header, ['Description','Item Desc','Product Description']),
+// //     hsn: findHeaderIndex(header, ['HSN Code','HSN','HSNCode']),
+// //     cost: findHeaderIndex(header, ['Basic Cost','Basic Cost Price','Unit Base Cost (INR)']),
+// //     cgst: findHeaderIndex(header, ['CGST%','CGST %','CGST']),
+// //     sgst: findHeaderIndex(header, ['SGST%','SGST %','SGST','SGST/UGST']),
+// //     igst: findHeaderIndex(header, ['IGST%','IGST %','IGST']),
+// //     qty:  findHeaderIndex(header, ['Quantity','Qty']),
+// //     mrp:  findHeaderIndex(header, ['MRP']),
+// //     poTotalAmount: findHeaderIndex(header, ['Total Value','Total Amount','Total (INR)']),
+// //     shippingAddress: findHeaderIndex(header, ['Shipping Address','Ship To Address','Address']),
+// //     city: findHeaderIndex(header, ['City']),
+// //     state: findHeaderIndex(header, ['State'])
+// //   };
+
+// //   const portal = vendorFromDomain(domain); // "Big Basket"
+
+// //   // Expiry: use passed one if caller sent, else extract
+// //   if (!expiryDate) {
+// //     try { expiryDate = extractPOExpiryDateFromBigBasket(sh) || 'Not Available'; }
+// //     catch(e) { expiryDate = 'Not Available'; }
+// //   }
+
+// //   let rows = [];
+// //   let poTotalAmountSum = 0, anyHold = false, allAvailable = true;
+
+// //   for (let r = headerRowIndex + 1; r < data.length; r++) {
+// //     const row = data[r];
+// //     if (idx.itemCode === -1 || idx.qty === -1) continue;
+// //     if (!row[idx.itemCode] || !row[idx.qty]) continue;
+
+// //     const poQty = Number(row[idx.qty]);
+// //     const dispatchQty = Math.floor(poQty / 6) * 6;
+// //     const box = dispatchQty / 6;
+// //     const basicCostPrice = Number(row[idx.cost]) || 0;
+// //     const cgst = Number(row[idx.cgst]) || 0;
+// //     const sgst = Number(row[idx.sgst]) || 0;
+// //     const igst = Number(row[idx.igst]) || 0;
+// //     const dispatchAmt = calculateTotalAmount(dispatchQty, basicCostPrice, cgst, sgst, igst, 0);
+
+// //     const sku = row[idx.itemCode];
+// //     const available = (inventory[sku] !== undefined && inventory[sku] >= poQty) ? 'Available' : 'Hold';
+// //     anyHold      = anyHold || (available !== 'Available');
+// //     allAvailable = allAvailable && (available === 'Available');
+
+// //     poTotalAmountSum += Number(row[idx.poTotalAmount]) || 0;
+
+// //     // City/State
+// //     let city = (idx.city !== -1 && row[idx.city]) ? String(row[idx.city]).trim() : '';
+// //     let state= (idx.state!== -1 && row[idx.state])? String(row[idx.state]).trim(): '';
+// //     const ship = (idx.shippingAddress !== -1 && row[idx.shippingAddress]) ? row[idx.shippingAddress] : '';
+// //     if (!city || !state) {
+// //       const addr = ship || mailShippingAddress || (mailCity + ', ' + mailState) || '';
+// //       const ex = extractCityStateFromAddress(addr, cityStateMap);
+// //       if (!city)  city  = ex[0];
+// //       if (!state) state = ex[1];
+// //     }
+
+// //     // Mapping
+// //     const vendorSkuRaw = (idx.description !== -1) ? (row[idx.description] || '') : '';
+// //     const internalSku  = resolveInternalSku(portal, vendorSkuRaw, `BB po:${poNumber}`);
+
+// //     rows.push([
+// //       dateStr, poNumber, expiryDate, getQCommName(domain),
+// //       row[idx.itemCode],
+// //       vendorSkuRaw, internalSku,
+// //       row[idx.hsn],
+// //       basicCostPrice, cgst, sgst, igst,
+// //       poQty, dispatchQty, box,
+// //       row[idx.mrp], row[idx.poTotalAmount], dispatchAmt,
+// //       city, state,
+// //       available,
+// //       '' // Remarks later
+// //     ]);
+// //   }
+
+// //   const remarks = getPoRemarks({poTotalAmountSum, anyHold, allAvailable}, 5000);
+// //   rows.forEach(r => r[21] = remarks);
+
+// //   appendRowsBatch(SHEET2, rows);
+// // }
+
+
+
+// // // testing
+// // function extractPONumber(subject, body, from) {
+// //   from = from.toLowerCase();
+// //   const patterns = [
+// //     { key: 'handsontrades.com', regex: /\d{13,14}/ },
+// //     { key: 'scootsy.com', regex: /[A-Z]{2,4}PO\d{5,}/ },  // UPDATED!
+// //     { key: 'bigbasket.com', regex: /IRM\d{8}/ },
+// //     { key: 'zeptonow.com', regex: /P\d{7,}/ },
+// //     { key: 'po', regex: /[A-Z]{2,}PO\d+/i },
+// //     { key: 'default', regex: /\d{5,}/ } // Loosened to 5+ digits
+// //   ];
+// //   let s = subject || '', b = body || '';
+// //   for (let i = 0; i < patterns.length; i++) {
+// //     if (from.includes(patterns[i].key) || patterns[i].key === 'default') {
+// //       let match = s.match(patterns[i].regex) || b.match(patterns[i].regex);
+// //       if (match && match[0]) return match[0];
+// //     }
+// //   }
+// //   return "NOT FOUND";
+// // }
+
+// // function convertFileToGoogleSheet(file) {
+// //   if (!file) throw new Error("No file object provided for conversion.");
+
+// //   var fileName = file.getName();
+// //   var ext = fileName.split('.').pop().toLowerCase();
+// //   var blob = file.getBlob();
+
+// //   // Correctly set MIME type based on file extension
+// //   if (ext === 'xls') {
+// //     blob = blob.setContentType('application/vnd.ms-excel'); // Correct MIME type for .xls
+// //   } else if (ext === 'xlsx') {
+// //     blob = blob.setContentType('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); // Correct MIME type for .xlsx
+// //   } else if (ext === 'csv') {
+// //     blob = blob.setContentType('text/csv'); // Correct MIME type for .csv
+// //   } else {
+// //     throw new Error("Unsupported file type: " + ext);
+// //   }
+
+// //   const folder = file.getParents().hasNext() ? file.getParents().next() : DriveApp.getRootFolder();
+// //   const newFileName = file.getName().replace(/\.(xls|xlsx|csv)$/i, '') + ' - PO Data';
+
+// //   const resource = {
+// //     title: newFileName,
+// //     parents: [{ id: folder.getId() }],
+// //     mimeType: MimeType.GOOGLE_SHEETS
+// //   };
+
+// //   try {
+// //     const newFile = Drive.Files.insert(resource, blob, { convert: true });
+// //     Logger.log("Converted file ID: " + newFile.id);
+// //     return newFile.id;
+// //   } catch (e) {
+// //     Logger.log("Failed to convert file '" + file.getName() + "'. Error: " + e.message);
+// //     throw e;
+// //   }
+// // }
+
+
+// // function getSmartSKUMapper() {
+// //   const ss = SpreadsheetApp.getActiveSpreadsheet();
+// //   const sheet = ss.getSheetByName("Tally SKU Mapper");
+// //   if (!sheet) throw new Error("Tally SKU Mapper sheet not found");
+
+// //   const data = sheet.getDataRange().getValues();
+// //   const map = {};
+
+// //   for (let i = 1; i < data.length; i++) {
+// //     const vendor = (data[i][0] || "").toLowerCase().trim();
+// //     const vendorSKU = (data[i][1] || "").toLowerCase().trim();
+// //     const tallySKU = (data[i][2] || "").trim();
+// //     const inventorySKU = (data[i][3] || "").trim();
+
+// //     if (!map[vendor]) map[vendor] = {};
+// //     map[vendor][vendorSKU] = { tally: tallySKU, inventory: inventorySKU };
+// //   }
+
+// //   return map;
+// // }
+
+/************ CONFIG ************/
+const DRIVE_PARENT_FOLDER_ID = "1uzctt76TUhadJbb-3DVAh0ufMEWiGuub"; // parent folder to save PO files
+const LOG_SHEET = "Sheet1";         // PO log (summary per email)
+const DETAIL_SHEET = "Sheet2";      // PO lines
+// const ENGINE_SHEET_NAME = "Inventory Engine"; // snapshot table with Available Quantity (policy-adjusted)
+
+/************ UI MENU ************/
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu("PO Flow")
+    .addItem("Fetch POs from Gmail", "fetchPOsFromGmail")
+    .addToUi();
+}
+
+/************ UTIL: SHEETS & EMAIL ************/
+function ensureSheet(ss, name, headers) {
+  let sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    if (headers && headers.length) sh.appendRow(headers);
+  }
+  return sh;
+}
+function appendRowsBatch(sheetName, rows) {
+  if (!rows || !rows.length) return;
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(sheetName);
+  const start = sh.getLastRow() + 1;
+  sh.getRange(start, 1, rows.length, rows[0].length).setValues(rows);
+}
+function findHeaderIndex(headerRow, labels) {
+  const norm = s => String(s || "").toLowerCase().replace(/\s+/g, "");
+  const H = headerRow.map(norm);
+  for (const label of labels) {
+    const i = H.indexOf(norm(label));
+    if (i !== -1) return i;
+  }
+  return -1;
+}
+
+/************ INVENTORY AVAILABILITY ************/
+// Reads Inventory Engine (policy-adjusted) → map: { "Inventory SKU": availableQty }
+function getEngineAvailabilityMap() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ENGINE_SHEET_NAME);
+  if (!sh) throw new Error("Inventory Engine sheet not found.");
+  const data = sh.getDataRange().getValues();
+  const idx = { sku: 0, avail: 4 }; // A: SKU, E: Available Quantity
+  const map = {};
+  for (let i = 1; i < data.length; i++) {
+    const sku = (data[i][idx.sku] || "").toString().trim();
+    if (!sku) continue;
+    map[sku] = Number(data[i][idx.avail]) || 0;
+  }
+  return map;
+}
+
+/************ SKU NORMALIZATION ************/
+// Reads "Tally SKU Mapper": Vendor | VendorSKU/Desc | TallySKU | InventorySKU
+function getSmartSKUMapper() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName("Tally SKU Mapper");
+  if (!sheet) return {};
+  const data = sheet.getDataRange().getValues();
+  const map = {};
+  for (let i = 1; i < data.length; i++) {
+    const vendor = (data[i][0] || "").toLowerCase().trim();
+    const vendorSKU = (data[i][1] || "").toLowerCase().trim();
+    const inventorySKU = (data[i][3] || "").toString().trim();
+    if (!map[vendor]) map[vendor] = {};
+    map[vendor][vendorSKU] = { inventory: inventorySKU };
+  }
+  return map;
+}
+function normalizeSKU(domain, vendorSkuOrDesc) {
+  const mapper = getSmartSKUMapper();
+  const v = (domain || "").toLowerCase();
+  const vs = (vendorSkuOrDesc || "").toLowerCase().trim();
+  if (mapper[v] && mapper[v][vs] && mapper[v][vs].inventory) {
+    return mapper[v][vs].inventory;   // Inventory Engine SKU
+  }
+  return (vendorSkuOrDesc || "").toString().trim(); // fallback: pass-through
+}
+function vendorFromDomain(domain) {
+  const d = (domain || "").toLowerCase();
+  if (d.includes("zeptonow.com")) return "Zepto";
+  if (d.includes("scootsy.com")) return "Scootsy";
+  if (d.includes("handsontrades.com")) return "HandsonTrades";
+  if (d.includes("bigbasket.com")) return "BigBasket";
+  return "";
+}
+function getQCommName(domain) { return vendorFromDomain(domain); }
+
+/************ CITY/STATE HELPERS ************/
+function getCityStateDB() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName("CityStateDB");
+  if (!sh) throw new Error("CityStateDB sheet not found!");
+  const vals = sh.getDataRange().getValues();
+  const map = {};
+  for (let i = 1; i < vals.length; i++) {
+    const city = vals[i][0] ? vals[i][0].toString().toLowerCase().trim() : "";
+    const state = vals[i][1] ? vals[i][1].toString().trim() : "";
+    if (city) map[city] = state;
+  }
+  return map;
+}
+function capitalizeWords(str) {
+  return (str || "").replace(/\b\w/g, l => l.toUpperCase());
+}
+function extractShippingAddressFromBody(body) {
+  const lines = (body || "").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].toLowerCase().indexOf("shipping address") > -1) {
+      const parts = lines[i].split(":");
+      if (parts.length > 1) return parts.slice(1).join(":").trim();
+      else if (i + 1 < lines.length) return lines[i + 1].trim();
+    }
+  }
+  return "";
+}
+function extractCityStateFromScootsySubject(subject, from, cityStateMap) {
+  let city = "", state = "";
+  from = (from || "").toLowerCase();
+  const fcMatch = (subject || "").match(/([A-Z]{2,4}FC\d+)-/);
+  if (fcMatch && (from.includes("ggnpod") || from.includes("im.jaipur") || from.includes("pods.kolkata"))) {
+    const fc = fcMatch[1];
+    const fcToCity = { GGNFC5: "Jhajjar", GGNFC9: "Gurgaon", CBEFC1: "Coimbatore", CHDFC1: "Chandigarh", MUMFC8: "Mumbai" };
+    city = fcToCity[fc] || fc;
+  } else {
+    const code3 = (subject || "").substring(0, 3).toUpperCase();
+    const m = {
+      CBE: "Coimbatore", CHN: "Chennai", BLR: "Bangalore", HYD: "Hyderabad",
+      KOC: "Kochi", PUN: "Pune", MUM: "Mumbai", DEL: "Delhi", GGN: "Gurgaon",
+      AHM: "Ahmedabad", KOL: "Kolkata", LKO: "Lucknow", JPR: "Jaipur", Gau: "Guwahati", CHD: "Chandigarh"
+    };
+    city = m[code3] || "";
+  }
+  if (city && cityStateMap[city.toLowerCase()]) state = cityStateMap[city.toLowerCase()];
+  return [capitalizeWords(city), capitalizeWords(state)];
+}
+function extractCityStateFromAddress(address, cityStateMap) {
+  if (!address) return ["", ""];
+  address = address.toLowerCase();
+  const parts = address.split(",").map(x => x.trim());
+  const last = parts[parts.length - 1];
+  if (last && last.includes("-")) {
+    const statePart = last.split("-")[0].trim();
+    const city = parts.length > 1 ? parts[parts.length - 2] : "";
+    return [capitalizeWords(city), capitalizeWords(statePart)];
+  }
+  for (const city in cityStateMap) {
+    if (address.includes(city)) return [capitalizeWords(city), cityStateMap[city]];
+  }
+  const STATES = ["andhra pradesh","arunachal pradesh","assam","bihar","chhattisgarh","delhi","goa","gujarat","haryana","himachal pradesh","jharkhand","karnataka","kerala","madhya pradesh","maharashtra","manipur","meghalaya","mizoram","nagaland","odisha","punjab","rajasthan","sikkim","tamil nadu","telangana","tripura","uttar pradesh","uttarakhand","west bengal"];
+  for (let i = 0; i < STATES.length; i++) if (address.includes(STATES[i])) return ["", capitalizeWords(STATES[i])];
+  return ["", ""];
+}
+function extractCityStateSmart(subject, body, from, cityStateMap) {
+  const domain = (from || "").toLowerCase();
+  let city = "", state = "";
+  if (domain.includes("scootsy.com")) return extractCityStateFromScootsySubject(subject, from, cityStateMap);
+  if (domain.includes("handsontrades.com")) {
+    const m = (subject || "").match(/PO_HOT\s+([A-Za-z\s]+)/i);
+    if (m && m[1]) city = m[1].trim().split(" ")[0];
+  } else if (domain.includes("bigbasket.com")) {
+    const m = (subject || "").match(/Big\s*Basket\s+([A-Za-z]+)/i);
+    if (m && m[1]) city = m[1].trim();
+  } else if (domain.includes("zeptonow.com")) {
+    const shipping = extractShippingAddressFromBody(body);
+    return extractCityStateFromAddress(shipping, cityStateMap);
+  }
+  if (city && !state && cityStateMap[city.toLowerCase()]) state = capitalizeWords(cityStateMap[city.toLowerCase()]);
+  return [capitalizeWords(city), capitalizeWords(state)];
+}
+
+/************ MISC UTILS ************/
+function formatDate(date) {
+  const d = new Date(date);
+  if (isNaN(d)) return "";
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const yy = d.getFullYear();
+  return `${dd}-${mm}-${yy}`;
+}
+function extractExpiryDateFromBody(body) {
+  const m = (body || "").match(/Expiry Date:\s*(\d{4}-\d{2}-\d{2})/i);
+  return m ? m[1] : "";
+}
+function ensureSheet2InternalCol(sheetName) {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(sheetName);
+  if (!sh) return;
+  const lastCol = sh.getLastColumn();
+  const headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h || "").trim());
+  const descIdx = headers.indexOf("Product Description");
+  if (descIdx === -1) return;
+  if (headers.indexOf("Internal SKU") === -1) {
+    sh.insertColumnAfter(descIdx + 1);
+    sh.getRange(1, descIdx + 2).setValue("Internal SKU");
+  }
+}
+function getPoRemarks({ poTotalAmountSum, anyNotAvailable, allAvailable }, minAmount) {
+  // Column-level text must be Hold/Dispatch/Cancel only
+  if (poTotalAmountSum < (minAmount || 5000)) return "Cancel";
+  if (anyNotAvailable) return "Hold";
+  if (allAvailable) return "Dispatch";
+  return "Hold"; // safe fallback
+}
+function convertFileToGoogleSheet(file) {
+  if (!file) throw new Error("No file for conversion");
+  const name = file.getName();
+  const ext = name.split(".").pop().toLowerCase();
+  let blob = file.getBlob();
+  if (ext === "xls") blob = blob.setContentType("application/vnd.ms-excel");
+  else if (ext === "xlsx") blob = blob.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  else if (ext === "csv") blob = blob.setContentType("text/csv");
+  else throw new Error("Unsupported type: " + ext);
+
+  const folder = file.getParents().hasNext() ? file.getParents().next() : DriveApp.getRootFolder();
+  const resource = {
+    title: name.replace(/\.(xls|xlsx|csv)$/i, "") + " - PO Data",
+    parents: [{ id: folder.getId() }],
+    mimeType: MimeType.GOOGLE_SHEETS
+  };
+  const newFile = Drive.Files.insert(resource, blob, { convert: true });
+  return newFile.id;
+}
+function extractPONumber(subject, body, from) {
+  from = (from || "").toLowerCase();
+  const patterns = [
+    { key: "handsontrades.com", regex: /\d{13,14}/ },
+    { key: "scootsy.com",       regex: /[A-Z]{2,4}PO\d{5,}/ },
+    { key: "bigbasket.com",     regex: /IRM\d{8}/ },
+    { key: "zeptonow.com",      regex: /P\d{7,}/ },
+    { key: "po",                regex: /[A-Z]{2,}PO\d+/i },
+    { key: "default",           regex: /\d{5,}/ }
+  ];
+  const s = subject || "", b = body || "";
+  for (let i = 0; i < patterns.length; i++) {
+    if (from.includes(patterns[i].key) || patterns[i].key === "default") {
+      const m = s.match(patterns[i].regex) || b.match(patterns[i].regex);
+      if (m && m[0]) return m[0];
+    }
+  }
+  return "NOT FOUND";
+}
+
+/************ MAIN: FETCH POs FROM GMAIL ************/
+function fetchPOsFromGmail() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  // PO log (summary)
+  const logSh = ensureSheet(ss, LOG_SHEET, [
+    "Date","Sender","PO Number","PDF Link","Excel Link","Revision Status","Expiry Date"
+  ]);
+
+  // Detail sheet with required headers
+  const detailSh = ensureSheet(ss, DETAIL_SHEET, [
+    "PO Date","PO No","Expiry Date","Q Comm Name",
+    "Item Code","Product Description","Internal SKU","HSN",
+    "Basic Cost Price","CGST","SGST","IGST %",
+    "PO Quantity","Dispatch Qty","Box","MRP",
+    "PO Amt","Dispatch Amt","City","State",
+    "Availability","Remarks"
+  ]);
+  ensureSheet2InternalCol(DETAIL_SHEET);
+
+  // City/State DB
+  const cityStateMap = getCityStateDB();
+
+  // Inventory availability (policy-adjusted) — single read
+  const availabilityMap = getEngineAvailabilityMap();
+
+  // For log: already-seen POs
+  let lastRow = logSh.getLastRow();
+  let existingPOs = [];
+  if (lastRow > 1) {
+    existingPOs = logSh.getRange(2, 3, lastRow - 1, 1).getValues().flat();
+  }
+
+  const parentFolder = DriveApp.getFolderById(DRIVE_PARENT_FOLDER_ID);
+  const threads = GmailApp.search(`is:unread has:attachment`);
+
+  threads.forEach(thread => {
+    thread.getMessages().forEach(msg => {
+      if (!msg.isUnread()) return;
+
+      const from = msg.getFrom() || "";
+      const subject = msg.getSubject() || "";
+      const body = msg.getPlainBody() || "";
+      const dateObj = msg.getDate();
+      const dateStr = Utilities.formatDate(dateObj, Session.getScriptTimeZone(), "yyyy-MM-dd");
+      const expiryDateFromMail = extractExpiryDateFromBody(body);
+      const [mailCity, mailState] = extractCityStateSmart(subject, body, from, cityStateMap);
+      const poNumber = extractPONumber(subject, body, from);
+
+      if (poNumber === "NOT FOUND") {
+        Logger.log("No PO number detected, skipping: " + subject);
+        return;
+      }
+
+      // Make Drive folders: sender/date/po
+      const senderFolderIter = parentFolder.getFoldersByName(from);
+      const senderFolder = senderFolderIter.hasNext() ? senderFolderIter.next() : parentFolder.createFolder(from);
+      const dateFolderIter = senderFolder.getFoldersByName(dateStr);
+      const dateFolder = dateFolderIter.hasNext() ? dateFolderIter.next() : senderFolder.createFolder(dateStr);
+      const poFolderIter = dateFolder.getFoldersByName(poNumber);
+      const poFolder = poFolderIter.hasNext() ? poFolderIter.next() : dateFolder.createFolder(poNumber);
+
+      // Save attachments & convert excel → sheets
+      let pdfLinks = [], excelLinks = [], excelFileIds = [], pdfFileIds = [];
+      msg.getAttachments({ includeInlineImages: false }).forEach(att => {
+        if (!att || typeof att.getName !== "function" || att.getBytes().length === 0) return;
+        const ext = att.getName().split(".").pop().toLowerCase();
+        let file;
+        try { file = poFolder.createFile(att); }
+        catch(e){ Logger.log("Create file failed: " + att.getName() + " | " + e); return; }
+        const url = file.getUrl();
+        if (ext === "pdf") {
+          pdfLinks.push(url);
+          pdfFileIds.push(file.getId());
+        }
+        if (["xlsx","xls","csv"].includes(ext)) {
+          excelLinks.push(url);
+          try { excelFileIds.push(convertFileToGoogleSheet(file)); }
+          catch(e){ Logger.log("Convert failed: " + att.getName() + " | " + e); }
+        }
+      });
+
+      // Log row
+      const status = existingPOs.includes(poNumber) ? "Revised" : "Original";
+      logSh.appendRow([
+        dateStr, from, poNumber, pdfLinks.join(", "), excelLinks.join(", "), status, expiryDateFromMail
+      ]);
+      existingPOs.push(poNumber);
+
+      // Process each vendor file
+      excelFileIds.forEach(fileId => {
+        const domain = from.toLowerCase();
+        const vendor = vendorFromDomain(domain);
+        try {
+          if (vendor === "Scootsy") {
+            processScootsyExcelToSheet2(
+              dateStr, poNumber, fileId, DETAIL_SHEET, from,
+              mailCity, mailState, availabilityMap, "", cityStateMap, expiryDateFromMail
+            );
+          } else if (vendor === "Zepto") {
+            processZeptoCSVToSheet2(
+              dateStr, poNumber, fileId, DETAIL_SHEET, from,
+              mailCity, mailState, availabilityMap, cityStateMap, expiryDateFromMail
+            );
+          } else if (vendor === "HandsonTrades") {
+            processHandsontradeExcelToSheet2(
+              dateStr, poNumber, fileId, DETAIL_SHEET, from,
+              mailCity, mailState, availabilityMap, "", cityStateMap, expiryDateFromMail || "Not Available"
+            );
+          } else if (vendor === "BigBasket") {
+            processBigBasketExcelToSheet2(
+              dateStr, poNumber, fileId, DETAIL_SHEET, from,
+              mailCity, mailState, availabilityMap, "", cityStateMap, expiryDateFromMail
+            );
+          } else {
+            Logger.log("Unknown vendor, skipping fileId: " + fileId);
+          }
+        } catch(e) {
+          Logger.log("Vendor processing error (" + vendor + "): " + e);
+        }
+      });
+
+      msg.markRead();
+    });
+  });
+}
+
+/************ VENDOR PROCESSORS ************/
+// IMPORTANT: Availability column → "Available" / "Not Available"
+// Remarks (PO-level) → "Dispatch" / "Hold" / "Cancel"
+
+function processScootsyExcelToSheet2(
+  dateStr, poNumber, sheetId, SHEET2, domain, mailCity, mailState, availabilityMap, mailShippingAddress, cityStateMap, expiryDate
+) {
+  ensureSheet2InternalCol(SHEET2);
+  const ss = SpreadsheetApp.openById(sheetId);
+  const data = ss.getSheets()[0].getDataRange().getValues();
+
+  // Find header row loosely
+  let headerRowIndex = -1;
+  for (let i = 0; i < Math.min(30, data.length); i++) {
+    const row = data[i];
+    if (row.indexOf("Item Code") > -1 && row.indexOf("HSN Code") > -1 && row.indexOf("Qty") > -1) {
+      headerRowIndex = i; break;
+    }
+  }
+  if (headerRowIndex === -1) { Logger.log("Scootsy header not found"); return; }
+  const header = data[headerRowIndex];
+
+  const idx = {
+    itemCode: findHeaderIndex(header, ["Item Code","SKU Code"]),
+    description: findHeaderIndex(header, ["Item Desc","Product Description","Description"]),
+    hsn: findHeaderIndex(header, ["HSN Code","HSN","HSNCode"]),
+    qty: findHeaderIndex(header, ["Qty","Quantity"]),
+    mrp: findHeaderIndex(header, ["MRP"]),
+    cost: findHeaderIndex(header, ["Unit Base Cost (INR)","Basic Cost","Basic Cost Price"]),
+    cgst: findHeaderIndex(header, ["CGST"]),
+    sgst: findHeaderIndex(header, ["SGST/UGST","SGST"]),
+    igst: findHeaderIndex(header, ["IGST"]),
+    poTotalAmount: findHeaderIndex(header, ["Total (INR)","Total Amount","Total Value"]),
+    shippingAddress: findHeaderIndex(header, ["Shipping Address","Ship To Address","Address"]),
+    city: findHeaderIndex(header, ["City"]),
+    state: findHeaderIndex(header, ["State"])
+  };
+
+  const rows = [];
+  let poTotalAmountSum = 0, anyNotAvailable = false, allAvailable = true;
+
+  for (let r = headerRowIndex + 1; r < data.length; r++) {
+    const row = data[r];
+    if (idx.itemCode === -1 || idx.qty === -1) continue;
+    if (!row[idx.itemCode] || !row[idx.qty]) continue;
+
+    const poQty = Number(row[idx.qty]);
+    const dispatchQty = Math.floor(poQty / 6) * 6;
+    const box = dispatchQty / 6;
+    const basicCostPrice = Number(row[idx.cost]) || 0;
+    const cgst = Number(row[idx.cgst]) || 0;
+    const sgst = Number(row[idx.sgst]) || 0;
+    const igst = Number(row[idx.igst]) || 0;
+    const dispatchAmt = (dispatchQty * basicCostPrice) * (1 + (cgst + sgst + igst)/100);
+
+    poTotalAmountSum += Number(row[idx.poTotalAmount]) || 0;
+
+    // Map to internal SKU using description first (safer), then fallback to item code
+    const vendorSkuRaw = (idx.description !== -1 && row[idx.description]) ? row[idx.description] : row[idx.itemCode];
+    const internalSku  = normalizeSKU(domain, vendorSkuRaw);
+
+    // Availability check (policy-adjusted already in Engine)
+    const availQty = availabilityMap[internalSku] || 0;
+    const availLabel = (availQty >= poQty) ? "Available" : "Not Available";
+    anyNotAvailable = anyNotAvailable || (availLabel === "Not Available");
+    allAvailable = allAvailable && (availLabel === "Available");
+
+    // City/State
+    let city = (idx.city !== -1 && row[idx.city]) ? String(row[idx.city]).trim() : "";
+    let state= (idx.state!== -1 && row[idx.state])? String(row[idx.state]).trim(): "";
+    const ship = (idx.shippingAddress !== -1 && row[idx.shippingAddress]) ? row[idx.shippingAddress] : "";
+    if (!city || !state) {
+      const addr = ship || mailShippingAddress || (mailCity + ", " + mailState) || "";
+      const ex = extractCityStateFromAddress(addr, cityStateMap);
+      if (!city)  city  = ex[0];
+      if (!state) state = ex[1];
+    }
+
+    rows.push([
+      dateStr, poNumber, expiryDate || "", getQCommName(domain),
+      row[idx.itemCode], vendorSkuRaw, internalSku, row[idx.hsn],
+      basicCostPrice, cgst, sgst, igst,
+      poQty, dispatchQty, box, row[idx.mrp],
+      row[idx.poTotalAmount], dispatchAmt,
+      city, state,
+      availLabel,  // Availability: "Available" / "Not Available"
+      ""           // Remarks: filled after PO-level decision
+    ]);
+  }
+
+  const remarks = getPoRemarks({ poTotalAmountSum, anyNotAvailable, allAvailable }, 5000);
+  rows.forEach(r => r[21] = remarks);
+  appendRowsBatch(SHEET2, rows);
+}
+
+function processZeptoCSVToSheet2(
+  dateStr, poNumber, sheetId, SHEET2, domain, mailCity, mailState, availabilityMap, cityStateMap, expiryDate
+) {
+  ensureSheet2InternalCol(SHEET2);
+  const ss = SpreadsheetApp.openById(sheetId);
+  const sh = ss.getSheets()[0];
+  const data = sh.getDataRange().getValues();
+  const header = data[0];
+
+  const idx = {
+    poDate: findHeaderIndex(header, ["PoDate"]),
+    poNo:   findHeaderIndex(header, ["PoNumber"]),
+    itemCode: findHeaderIndex(header, ["MaterialCode","Item Code","SKU Code"]),
+    description: findHeaderIndex(header, ["SkuDesc","Item Desc","Product Description","Description"]),
+    hsn: findHeaderIndex(header, ["HSN","HSN Code","HSNCode"]),
+    cost: findHeaderIndex(header, ["UnitBaseCost","Basic Cost","Basic Cost Price","Unit Base Cost (INR)"]),
+    cgst: findHeaderIndex(header, ["CGSTPercentage","CGST %","CGST"]),
+    sgst: findHeaderIndex(header, ["SGSTPercentage","SGST %","SGST","SGST/UGST"]),
+    igst: findHeaderIndex(header, ["IGSTPercentage","IGST %","IGST"]),
+    qty:  findHeaderIndex(header, ["Quantity","Qty"]),
+    mrp:  findHeaderIndex(header, ["MRP"]),
+    poTotalAmount: findHeaderIndex(header, ["PoTotalAmount","Total Amount","Total (INR)","Total Value"]),
+    shippingAddress: findHeaderIndex(header, ["Shipping Address","Ship To Address","Address"]),
+    city: findHeaderIndex(header, ["City"]),
+    state: findHeaderIndex(header, ["State"])
+  };
+
+  const rows = [];
+  let poTotalAmountSum = 0, anyNotAvailable = false, allAvailable = true;
+
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    if (idx.itemCode === -1 || idx.qty === -1) continue;
+    if (!row[idx.itemCode] || !row[idx.qty]) continue;
+
+    const poQty = Number(row[idx.qty]);
+    const dispatchQty = Math.floor(poQty / 6) * 6;
+    const box = dispatchQty / 6;
+    const basicCostPrice = Number(row[idx.cost]) || 0;
+    const cgst = Number(row[idx.cgst]) || 0;
+    const sgst = Number(row[idx.sgst]) || 0;
+    const igst = Number(row[idx.igst]) || 0;
+    const dispatchAmt = (dispatchQty * basicCostPrice) * (1 + (cgst + sgst + igst)/100);
+
+    poTotalAmountSum += Number(row[idx.poTotalAmount]) || 0;
+
+    // Prefer description for mapping
+    const vendorSkuRaw = (idx.description !== -1 && row[idx.description]) ? row[idx.description] : row[idx.itemCode];
+    const internalSku  = normalizeSKU(domain, vendorSkuRaw);
+
+    const availQty = availabilityMap[internalSku] || 0;
+    const availLabel = (availQty >= poQty) ? "Available" : "Not Available";
+    anyNotAvailable = anyNotAvailable || (availLabel === "Not Available");
+    allAvailable = allAvailable && (availLabel === "Available");
+
+    // City/State
+    let city = (idx.city !== -1 && row[idx.city]) ? String(row[idx.city]).trim() : "";
+    let state= (idx.state!== -1 && row[idx.state])? String(row[idx.state]).trim(): "";
+    const ship = (idx.shippingAddress !== -1 && row[idx.shippingAddress]) ? row[idx.shippingAddress] : "";
+    if (!city || !state) {
+      const addr = ship || (mailCity + ", " + mailState);
+      const ex = extractCityStateFromAddress(addr, cityStateMap);
+      if (!city)  city  = ex[0];
+      if (!state) state = ex[1];
+    }
+
+    rows.push([
+      row[idx.poDate] || dateStr, poNumber, expiryDate || "", getQCommName(domain),
+      row[idx.itemCode], vendorSkuRaw, internalSku, row[idx.hsn],
+      basicCostPrice, cgst, sgst, igst,
+      poQty, dispatchQty, box, row[idx.mrp],
+      row[idx.poTotalAmount], dispatchAmt,
+      city, state,
+      availLabel,
+      ""
+    ]);
+  }
+
+  const remarks = getPoRemarks({ poTotalAmountSum, anyNotAvailable, allAvailable }, 5000);
+  rows.forEach(r => r[21] = remarks);
+  appendRowsBatch(SHEET2, rows);
+}
+
+function processHandsontradeExcelToSheet2(
+  dateStr, poNumber, sheetId, SHEET2, domain, mailCity, mailState, availabilityMap, mailShippingAddress, cityStateMap, expiryDate
+) {
+  ensureSheet2InternalCol(SHEET2);
+  const ss = SpreadsheetApp.openById(sheetId);
+  const sh = ss.getSheets()[0];
+  const data = sh.getDataRange().getValues();
+  const header = data[0];
+
+  const idx = {
+    itemCode: findHeaderIndex(header, ["Item Code","SKU Code"]),
+    description: findHeaderIndex(header, ["Product Description","Item Desc","Description"]),
+    hsn: findHeaderIndex(header, ["HSN Code","HSN","HSNCode"]),
+    cost: findHeaderIndex(header, ["Basic Cost Price","Basic Cost","Unit Base Cost (INR)"]),
+    cgst: findHeaderIndex(header, ["CGST %","CGST"]),
+    sgst: findHeaderIndex(header, ["SGST %","SGST","SGST/UGST"]),
+    igst: findHeaderIndex(header, ["IGST %","IGST"]),
+    qty:  findHeaderIndex(header, ["Quantity","Qty"]),
+    mrp:  findHeaderIndex(header, ["MRP"]),
+    poTotalAmount: findHeaderIndex(header, ["Total Amount","Total (INR)","Total Value"]),
+    shippingAddress: findHeaderIndex(header, ["Shipping Address","Ship To Address","Address"]),
+    city: findHeaderIndex(header, ["City"]),
+    state: findHeaderIndex(header, ["State"])
+  };
+
+  const rows = [];
+  let poTotalAmountSum = 0, anyNotAvailable = false, allAvailable = true;
+
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    if (idx.itemCode === -1 || idx.qty === -1) continue;
+    if (!row[idx.itemCode] || !row[idx.qty]) continue;
+
+    const poQty = Number(row[idx.qty]);
+    const dispatchQty = Math.floor(poQty / 6) * 6;
+    const box = dispatchQty / 6;
+    const basicCostPrice = Number(row[idx.cost]) || 0;
+    const cgst = Number(row[idx.cgst]) || 0;
+    const sgst = Number(row[idx.sgst]) || 0;
+    const igst = Number(row[idx.igst]) || 0;
+    const dispatchAmt = (dispatchQty * basicCostPrice) * (1 + (cgst + sgst + igst)/100);
+
+    poTotalAmountSum += Number(row[idx.poTotalAmount]) || 0;
+
+    const vendorSkuRaw = (idx.description !== -1 && row[idx.description]) ? row[idx.description] : row[idx.itemCode];
+    const internalSku  = normalizeSKU(domain, vendorSkuRaw);
+
+    const availQty = availabilityMap[internalSku] || 0;
+    const availLabel = (availQty >= poQty) ? "Available" : "Not Available";
+    anyNotAvailable = anyNotAvailable || (availLabel === "Not Available");
+    allAvailable = allAvailable && (availLabel === "Available");
+
+    // City/State
+    let city = (idx.city !== -1 && row[idx.city]) ? String(row[idx.city]).trim() : "";
+    let state= (idx.state!== -1 && row[idx.state])? String(row[idx.state]).trim(): "";
+    const ship = (idx.shippingAddress !== -1 && row[idx.shippingAddress]) ? row[idx.shippingAddress] : "";
+    if (!city || !state) {
+      const addr = ship || mailShippingAddress || (mailCity + ", " + mailState) || "";
+      const ex = extractCityStateFromAddress(addr, cityStateMap);
+      if (!city)  city  = ex[0];
+      if (!state) state = ex[1];
+    }
+
+    rows.push([
+      dateStr, poNumber, expiryDate || "", getQCommName(domain),
+      row[idx.itemCode], vendorSkuRaw, internalSku, row[idx.hsn],
+      basicCostPrice, cgst, sgst, igst,
+      poQty, dispatchQty, box, row[idx.mrp],
+      row[idx.poTotalAmount], dispatchAmt,
+      city, state,
+      availLabel,
+      ""
+    ]);
+  }
+
+  const remarks = getPoRemarks({ poTotalAmountSum, anyNotAvailable, allAvailable }, 5000);
+  rows.forEach(r => r[21] = remarks);
+  appendRowsBatch(SHEET2, rows);
+}
+
+function extractPOExpiryDateFromBigBasket(sheet) {
+  const expiryDate = sheet.getRange(18, 8).getValue(); // H18
+  if (!expiryDate || isNaN(new Date(expiryDate))) return "";
+  return formatDate(expiryDate);
+}
+function processBigBasketExcelToSheet2(
+  dateStr, poNumber, sheetId, SHEET2, domain, mailCity, mailState, availabilityMap, mailShippingAddress, cityStateMap, expiryDate
+) {
+  ensureSheet2InternalCol(SHEET2);
+  const ss = SpreadsheetApp.openById(sheetId);
+  const sh = ss.getSheets()[0];
+  const data = sh.getDataRange().getValues();
+
+  // Header row
+  let headerRowIndex = -1;
+  for (let i = 0; i < Math.min(30, data.length); i++) {
+    const row = data[i];
+    if (row.indexOf("SKU Code") > -1 && row.indexOf("Description") > -1) {
+      headerRowIndex = i; break;
+    }
+  }
+  if (headerRowIndex === -1) { Logger.log("BigBasket header missing"); return; }
+  const header = data[headerRowIndex];
+
+  const idx = {
+    itemCode: findHeaderIndex(header, ["SKU Code","Item Code","MaterialCode"]),
+    description: findHeaderIndex(header, ["Description","Item Desc","Product Description"]),
+    hsn: findHeaderIndex(header, ["HSN Code","HSN","HSNCode"]),
+    cost: findHeaderIndex(header, ["Basic Cost","Basic Cost Price","Unit Base Cost (INR)"]),
+    cgst: findHeaderIndex(header, ["CGST%","CGST %","CGST"]),
+    sgst: findHeaderIndex(header, ["SGST%","SGST %","SGST","SGST/UGST"]),
+    igst: findHeaderIndex(header, ["IGST%","IGST %","IGST"]),
+    qty:  findHeaderIndex(header, ["Quantity","Qty"]),
+    mrp:  findHeaderIndex(header, ["MRP"]),
+    poTotalAmount: findHeaderIndex(header, ["Total Value","Total Amount","Total (INR)"]),
+    shippingAddress: findHeaderIndex(header, ["Shipping Address","Ship To Address","Address"]),
+    city: findHeaderIndex(header, ["City"]),
+    state: findHeaderIndex(header, ["State"])
+  };
+
+  // Expiry from sheet if not provided
+  let expiry = expiryDate;
+  if (!expiry) {
+    try { expiry = extractPOExpiryDateFromBigBasket(sh) || "Not Available"; }
+    catch(e){ expiry = "Not Available"; }
+  }
+
+  const rows = [];
+  let poTotalAmountSum = 0, anyNotAvailable = false, allAvailable = true;
+
+  for (let r = headerRowIndex + 1; r < data.length; r++) {
+    const row = data[r];
+    if (idx.itemCode === -1 || idx.qty === -1) continue;
+    if (!row[idx.itemCode] || !row[idx.qty]) continue;
+
+    const poQty = Number(row[idx.qty]);
+    const dispatchQty = Math.floor(poQty / 6) * 6;
+    const box = dispatchQty / 6;
+    const basicCostPrice = Number(row[idx.cost]) || 0;
+    const cgst = Number(row[idx.cgst]) || 0;
+    const sgst = Number(row[idx.sgst]) || 0;
+    const igst = Number(row[idx.igst]) || 0;
+    const dispatchAmt = (dispatchQty * basicCostPrice) * (1 + (cgst + sgst + igst)/100);
+
+    poTotalAmountSum += Number(row[idx.poTotalAmount]) || 0;
+
+    const vendorSkuRaw = (idx.description !== -1 && row[idx.description]) ? row[idx.description] : row[idx.itemCode];
+    const internalSku  = normalizeSKU(domain, vendorSkuRaw);
+
+    const availQty = availabilityMap[internalSku] || 0;
+    const availLabel = (availQty >= poQty) ? "Available" : "Not Available";
+    anyNotAvailable = anyNotAvailable || (availLabel === "Not Available");
+    allAvailable = allAvailable && (availLabel === "Available");
+
+    // City/State
+    let city = (idx.city !== -1 && row[idx.city]) ? String(row[idx.city]).trim() : "";
+    let state= (idx.state!== -1 && row[idx.state])? String(row[idx.state]).trim(): "";
+    const ship = (idx.shippingAddress !== -1 && row[idx.shippingAddress]) ? row[idx.shippingAddress] : "";
+    if (!city || !state) {
+      const addr = ship || mailShippingAddress || (mailCity + ", " + mailState) || "";
+      const ex = extractCityStateFromAddress(addr, cityStateMap);
+      if (!city)  city  = ex[0];
+      if (!state) state = ex[1];
+    }
+
+    rows.push([
+      dateStr, poNumber, expiry, getQCommName(domain),
+      row[idx.itemCode], vendorSkuRaw, internalSku, row[idx.hsn],
+      basicCostPrice, cgst, sgst, igst,
+      poQty, dispatchQty, box, row[idx.mrp],
+      row[idx.poTotalAmount], dispatchAmt,
+      city, state,
+      availLabel,
+      ""
+    ]);
+  }
+
+  const remarks = getPoRemarks({ poTotalAmountSum, anyNotAvailable, allAvailable }, 5000);
+  rows.forEach(r => r[21] = remarks);
+  appendRowsBatch(SHEET2, rows);
+}
+
+/************ END ************/
+

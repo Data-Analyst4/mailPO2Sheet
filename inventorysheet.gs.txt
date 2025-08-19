@@ -1,0 +1,1784 @@
+// // /****************************************************
+// //  * InventorySheet.gs — Toyo Kombucha
+// //  * Snapshot engine with Holiday+Sunday skip, alerts,
+// //  * and one-off retry triggers. Includes dispatch utils.
+// //  ****************************************************/
+
+// // /***** CONFIG *****/
+// // const ALERT_EMAILS = ["data-analyst@toyokombucha.com", "ops@toyokombucha.com"]; // Add more as needed
+// // const STATUS_SHEET = "Inventory Engine";              // Where the status box lives
+// // const STATUS_ANCHOR_CELL = "H2";                      // Top-left cell of status box
+// // const INVENTORY_FILE_ID = "1f0qQ6s_I9pGw8IlYDHd5RQKX9FBzit6gV6VJ4kfGcpE"; // FG Stock workbook ID
+// // const ENGINE_SHEET_NAME = "Inventory Engine";         // Engine output table
+// // const HOLD_SHEET_NAME = "PO Hold Tracker";            // Optional tracker for holds
+// // const LEDGER_SHEET_NAME = "PO Dispatch Ledger";       // Row-wise dispatch log
+
+// // // Retry controls
+// // const MAX_RETRY_PER_DAY = 6;                          // Safety cap to avoid loops
+// // const RETRY_DELAY_MINUTES = 60;                       // Re-run after 60 minutes
+// // const RETRY_HANDLER_FN = "refreshInventoryEngineRetry";
+
+// // /***** UTIL: Date/time, email, sheets *****/
+// // function fmtDate(d) {
+// //   const tz = Session.getScriptTimeZone();
+// //   return Utilities.formatDate(d, tz, "dd-MM-yyyy");
+// // }
+// // function fmtTime(d) {
+// //   const tz = Session.getScriptTimeZone();
+// //   return Utilities.formatDate(d, tz, "HH:mm:ss");
+// // }
+// // function sendAlert(subject, body) {
+// //   try {
+// //     MailApp.sendEmail(ALERT_EMAILS.join(","), subject, body);
+// //   } catch (e) {
+// //     Logger.log("sendAlert error: " + e);
+// //   }
+// // }
+// // function ensureSheet(ss, name, headers) {
+// //   let sh = ss.getSheetByName(name);
+// //   if (!sh) {
+// //     sh = ss.insertSheet(name);
+// //     if (headers && headers.length) sh.appendRow(headers);
+// //   }
+// //   return sh;
+// // }
+// // function setStatusBox({ date, time, skus, note }) {
+// //   const ss = SpreadsheetApp.getActiveSpreadsheet();
+// //   const sh = ensureSheet(ss, STATUS_SHEET);
+// //   const anchor = sh.getRange(STATUS_ANCHOR_CELL);
+// //   const r = anchor.getRow(), c = anchor.getColumn();
+// //   const box = [
+// //     ["Last Snapshot Date", date || ""],
+// //     ["Last Snapshot Time", time || ""],
+// //     ["SKUs Snapped", skus != null ? skus : ""],
+// //     ["Snapshot Notes", note || ""],
+// //   ];
+// //   sh.getRange(r, c, box.length, 2).setValues(box);
+// // }
+// // function withCtx_(msg, ctx) {
+// //   return (ctx ? `[${ctx}] ` : "") + msg;
+// // }
+
+// // /***** HOLIDAYS: header-safe reader (A2:A...) *****/
+// // function getHolidaySet_() {
+// //   const ss = SpreadsheetApp.getActiveSpreadsheet();
+// //   const sh = ss.getSheetByName("Holiday List");
+// //   const set = new Set();
+// //   if (!sh) return set; // optional sheet
+
+// //   const tz = Session.getScriptTimeZone();
+// //   const lastRow = sh.getLastRow();
+// //   if (lastRow < 2) return set; // only header or empty
+
+// //   // Skip header (assumed in row 1)
+// //   const vals = sh.getRange(2, 1, lastRow - 1, 1).getValues();
+// //   vals.forEach(r => {
+// //     const v = r[0];
+// //     if (v instanceof Date) {
+// //       set.add(Utilities.formatDate(v, tz, "dd-MM-yyyy"));
+// //     } else if (typeof v === "string" && v.trim()) {
+// //       // Allow preformatted dd-MM-yyyy strings
+// //       set.add(v.trim());
+// //     }
+// //   });
+// //   return set;
+// // }
+
+// // /***** LAST WORKING DAY: skip Sundays + holidays *****/
+// // function findLastWorkingDate_(today) {
+// //   const tz = Session.getScriptTimeZone();
+// //   const holidays = getHolidaySet_();
+// //   // Start from yesterday
+// //   let d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+
+// //   while (true) {
+// //     const dStr = Utilities.formatDate(d, tz, "dd-MM-yyyy");
+// //     const isSunday = d.getDay() === 0;     // Sunday
+// //     const isHoliday = holidays.has(dStr);  // Listed holiday
+
+// //     if (!isSunday && !isHoliday) return d; // Found a working day
+// //     d = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
+// //   }
+// // }
+
+// // /***** RETRY HELPERS *****/
+// // function getRetryKeyForToday_() {
+// //   const tz = Session.getScriptTimeZone();
+// //   const today = Utilities.formatDate(new Date(), tz, "yyyyMMdd");
+// //   return "INVENTORY_RETRY_COUNT_" + today;
+// // }
+// // function incRetryCount_() {
+// //   const props = PropertiesService.getScriptProperties();
+// //   const key = getRetryKeyForToday_();
+// //   const n = parseInt(props.getProperty(key) || "0", 10) + 1;
+// //   props.setProperty(key, String(n));
+// //   return n;
+// // }
+// // function getRetryCount_() {
+// //   const props = PropertiesService.getScriptProperties();
+// //   const key = getRetryKeyForToday_();
+// //   return parseInt(props.getProperty(key) || "0", 10);
+// // }
+// // function deleteExistingRetryTriggers_() {
+// //   ScriptApp.getProjectTriggers()
+// //     .filter(t => t.getHandlerFunction() === RETRY_HANDLER_FN)
+// //     .forEach(t => ScriptApp.deleteTrigger(t));
+// // }
+// // function scheduleInventoryRetry_(minutes, reasonNote) {
+// //   // Keep only one pending retry
+// //   deleteExistingRetryTriggers_();
+
+// //   // Respect daily cap
+// //   const current = getRetryCount_();
+// //   if (current >= MAX_RETRY_PER_DAY) {
+// //     sendAlert(
+// //       "FG Snapshot RETRY-LIMIT REACHED",
+// //       `No updated inventory found.\nDaily retry cap (${MAX_RETRY_PER_DAY}) reached for ${fmtDate(new Date())}.\nReason: ${reasonNote || "-"}`
+// //     );
+// //     return false;
+// //   }
+
+// //   ScriptApp.newTrigger(RETRY_HANDLER_FN)
+// //     .timeBased()
+// //     .after(minutes * 60 * 1000)
+// //     .create();
+
+// //   sendAlert(
+// //     "FG Snapshot RETRY SCHEDULED",
+// //     `Reason: ${reasonNote || "No updated inventory"}\nNext attempt in ~${minutes} minutes.`
+// //   );
+// //   return true;
+// // }
+
+// // /***** MENU *****/
+// // function onOpen() {
+// //   SpreadsheetApp.getUi()
+// //     .createMenu("Inventory")
+// //     .addItem("Run Morning Snapshot Now", "refreshInventoryEngineTodayOnly")
+// //     .addToUi();
+// // }
+
+// // /***** TRIGGERS *****/
+// // function createMorningSnapshotTrigger() {
+// //   ScriptApp.getProjectTriggers()
+// //     .filter(t => t.getHandlerFunction() === "refreshInventoryEngineTodayOnly")
+// //     .forEach(t => ScriptApp.deleteTrigger(t));
+
+// //   ScriptApp.newTrigger("refreshInventoryEngineTodayOnly")
+// //     .timeBased()
+// //     .atHour(12)      // 12:20 IST; change as needed
+// //     .nearMinute(20)
+// //     .everyDays(1)
+// //     .create();
+// // }
+// // function refreshInventoryEngineRetry() {
+// //   const count = incRetryCount_();
+// //   refreshInventoryEngineTodayOnly(true, `retry#${count}`);
+// // }
+
+// // /***** AUTH HELPER (run once manually to grant scopes) *****/
+// // function authorizeSheetsAccess() {
+// //   const activeName = SpreadsheetApp.getActiveSpreadsheet().getName();
+// //   const fg = SpreadsheetApp.openById(INVENTORY_FILE_ID).getName();
+// //   Logger.log("Authorized. Active: " + activeName + " | External FG: " + fg);
+// //   SpreadsheetApp.getUi().alert("Sheets access authorized!\nFG File: " + fg);
+// // }
+
+// // /****************************************************
+// //  * A) MORNING SNAPSHOT (Last working day only)
+// //  ****************************************************/
+// // function refreshInventoryEngineTodayOnly(allowRetry, contextNote) {
+// //   allowRetry = (allowRetry !== false); // default true
+// //   const started = new Date(), tz = Session.getScriptTimeZone();
+// //   const todayStr = fmtDate(started);
+// //   const lock = LockService.getScriptLock(); lock.waitLock(30000);
+
+// //   try {
+// //     const ss = SpreadsheetApp.getActiveSpreadsheet();
+// //     const engSh = ensureSheet(ss, ENGINE_SHEET_NAME, [
+// //       "SKU","Snapshot Date","Current Inventory","Dispatch (Today)","Available Quantity","Last Update TS"
+// //     ]);
+// //     engSh.setFrozenRows(1);
+
+// //     // Idempotency: if today's snapshot already exists, skip
+// //     if (engSh.getLastRow() > 1) {
+// //       const snaps = engSh.getRange(2, 2, engSh.getLastRow() - 1, 1)
+// //         .getValues().map(r => String(r[0] || ""));
+// //       if (snaps.some(s => s === todayStr)) {
+// //         setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: "", note: "Snapshot already applied today – skipped." });
+// //         return;
+// //       }
+// //     }
+
+// //     // Pick last working day (yesterday, skipping Sundays & holidays)
+// //     const now = new Date();
+// //     const candidateDate = findLastWorkingDate_(now);
+// //     const candidateMonthName = Utilities.formatDate(candidateDate, tz, "MMMM");
+// //     const candidateDayNum = candidateDate.getDate();
+
+// //     // Open FG sheet for candidate month
+// //     const fgFile = SpreadsheetApp.openById(INVENTORY_FILE_ID);
+// //     const sheet = fgFile.getSheetByName("FG Stock " + candidateMonthName);
+
+// //     if (!sheet) {
+// //       const m = `FG Stock sheet not found for ${candidateMonthName}.`;
+// //       setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+// //       sendAlert("FG Snapshot WARNING: No Updated Inventory", withCtx_(m, contextNote));
+// //       if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+// //       return;
+// //     }
+
+// //     const data = sheet.getDataRange().getValues();
+// //     if (data.length < 3) {
+// //       const m = `FG Stock has insufficient rows for ${candidateMonthName}.`;
+// //       setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+// //       sendAlert("FG Snapshot WARNING: No Updated Inventory", withCtx_(m, contextNote));
+// //       if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+// //       return;
+// //     }
+
+// //     const headers = data[1];
+// //     const descCol = headers.indexOf("Description");
+// //     if (descCol === -1) {
+// //       const m = "'Description' column not found.";
+// //       setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+// //       sendAlert("FG Snapshot FAILED", withCtx_(m, contextNote));
+// //       if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+// //       return;
+// //     }
+
+// //     // Find column for candidate day number
+// //     const dayCol = headers.findIndex(h => Number.isFinite(Number(h)) && parseInt(h, 10) === candidateDayNum);
+// //     if (dayCol === -1) {
+// //       const m = `No column for day ${candidateDayNum} in ${candidateMonthName}.`;
+// //       setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+// //       sendAlert("FG Snapshot WARNING: No Updated Inventory", withCtx_(m, contextNote));
+// //       if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+// //       return;
+// //     }
+
+// //     // Ensure column has numeric stock somewhere
+// //     let hasNums = false;
+// //     for (let r = 2; r < data.length; r++) {
+// //       const v = data[r][dayCol];
+// //       if (typeof v === "number" && !isNaN(v)) { hasNums = true; break; }
+// //     }
+// //     if (!hasNums) {
+// //       const m = `No numeric stock in day ${candidateDayNum} (${candidateMonthName}).`;
+// //       setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+// //       sendAlert("FG Snapshot WARNING: No Updated Inventory", withCtx_(m, contextNote));
+// //       if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+// //       return;
+// //     }
+
+// //     // // Build snapshot rows (overwrite body)
+// //     // const nowTs = new Date();
+// //     // const out = [];
+// //     // for (let r = 2; r < data.length; r++) {
+// //     //   const sku = (data[r][descCol] || "").toString().trim();
+// //     //   if (!sku) continue;
+// //     //   const cur = Number(data[r][dayCol]) || 0;
+// //     //   out.push([sku, todayStr, cur, 0, cur, nowTs]);
+// //     // }
+// //     // Build snapshot rows (overwrite body) — policy-aware Available Quantity
+// //     const nowTs = new Date();
+// //     const out = [];
+
+// //     const skuPolicyMap = getSkuPolicyMap_(); // optional sheet-based map
+
+// //     for (let r = 2; r < data.length; r++) {
+// //       const sku = (data[r][descCol] || "").toString().trim();
+// //       if (!sku) continue;
+
+// //       const cur = Number(data[r][dayCol]) || 0;
+
+// //       // Determine policy & apply deduction
+// //       const policy = getPolicyForSku_(sku, skuPolicyMap);
+// //       const deduct = policyDeduction_(policy);
+// //       const avail = Math.max(0, cur - deduct);
+
+// //       out.push([sku, todayStr, cur, 0, avail, nowTs]);
+// //     }
+
+
+// //     // Clear body and write once
+// //     if (engSh.getLastRow() > 1) engSh.getRange(2, 1, engSh.getMaxRows() - 1, 6).clearContent();
+// //     if (out.length) engSh.getRange(2, 1, out.length, 6).setValues(out);
+
+// //     // Formats
+// //     engSh.getRange("B2:B").setNumberFormat("dd-mm-yyyy");
+// //     engSh.getRange("F2:F").setNumberFormat("dd-mm-yyyy hh:mm:ss");
+
+// //     const note = `OK (used ${candidateDayNum} ${candidateMonthName} as last working day)` + (contextNote ? ` | ${contextNote}` : "");
+// //     setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: out.length, note });
+// //     sendAlert("FG Snapshot SUCCESS",
+// //       withCtx_(`Applied to ${out.length} SKUs on ${todayStr} using ${candidateDayNum} ${candidateMonthName} (last working day).`, contextNote));
+
+// //   } catch (e) {
+// //     setStatusBox({ date: fmtDate(new Date()), time: fmtTime(new Date()), skus: 0, note: "ERROR: " + e.message });
+// //     sendAlert("FG Snapshot ERROR", withCtx_(e.stack || e.message, contextNote));
+// //     throw e;
+// //   } finally {
+// //     lock.releaseLock();
+// //   }
+// // }
+
+// // /****************************************************
+// //  * B) SKU Normalization
+// //  ****************************************************/
+// // function getSmartSKUMapper() {
+// //   const ss = SpreadsheetApp.getActiveSpreadsheet();
+// //   const sheet = ss.getSheetByName("Tally SKU Mapper");
+// //   if (!sheet) return {};
+// //   const data = sheet.getDataRange().getValues();
+// //   const map = {};
+// //   for (let i = 1; i < data.length; i++) {
+// //     const vendor = (data[i][0] || "").toLowerCase().trim();
+// //     const vendorSKU = (data[i][1] || "").toLowerCase().trim();
+// //     const inventorySKU = (data[i][3] || "").toString().trim();
+// //     if (!map[vendor]) map[vendor] = {};
+// //     map[vendor][vendorSKU] = { inventory: inventorySKU };
+// //   }
+// //   return map;
+// // }
+// // function normalizeSKU(domain, vendorSku) {
+// //   const mapper = getSmartSKUMapper();
+// //   const v = (domain || "").toLowerCase();
+// //   const vs = (vendorSku || "").toLowerCase().trim();
+// //   if (mapper[v] && mapper[v][vs] && mapper[v][vs].inventory) return mapper[v][vs].inventory;
+// //   return (vendorSku || "").toString().trim();
+// // }
+
+// // /****************************************************
+// //  * C) Availability & PO Decision
+// //  ****************************************************/
+// // function getEngineAvailabilityMap() {
+// //   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ENGINE_SHEET_NAME);
+// //   if (!sh) throw new Error("Inventory Engine not found.");
+// //   const data = sh.getDataRange().getValues();
+// //   const idx = { sku: 0, avail: 4 };
+// //   const map = {};
+// //   for (let i = 1; i < data.length; i++) {
+// //     const sku = (data[i][idx.sku] || "").toString().trim();
+// //     if (!sku) continue;
+// //     map[sku] = Number(data[i][idx.avail]) || 0;
+// //   }
+// //   return map;
+// // }
+// // function decidePO(poLines /* [{sku, qty, amount}] */, availabilityMap, poTotalAmount) {
+// //   if (poTotalAmount < 5000) return { remarks: "Cancel", anyHold: false };
+// //   let anyHold = false;
+// //   for (const ln of poLines) {
+// //     const avail = availabilityMap[ln.sku] || 0;
+// //     if (Number(ln.qty || 0) > avail) { anyHold = true; break; }
+// //   }
+// //   return { remarks: anyHold ? "Hold" : "Dispatch", anyHold };
+// // }
+
+// // /****************************************************
+// //  * D) Dispatch Application + Logs
+// //  ****************************************************/
+// // // Wide daily table (SKU rows, date columns)
+// // function updateDailyDispatchSheet(lines, date) {
+// //   const ss = SpreadsheetApp.getActiveSpreadsheet();
+// //   const sheetName = "Daily Dispatch";
+// //   const sh = ensureSheet(ss, sheetName, ["SKU"]);
+// //   const dateStr = Utilities.formatDate(date, Session.getScriptTimeZone(), "dd-MM-yyyy");
+
+// //   const headers = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].map(h => String(h || ""));
+// //   let dateCol = headers.indexOf(dateStr) + 1;
+// //   if (dateCol === 0) {
+// //     sh.insertColumnAfter(sh.getLastColumn());
+// //     dateCol = sh.getLastColumn();
+// //     sh.getRange(1, dateCol).setValue(dateStr);
+// //   }
+
+// //   const data = sh.getDataRange().getValues();
+// //   const rowBySku = {};
+// //   for (let i = 1; i < data.length; i++) {
+// //     const sku = data[i][0];
+// //     if (sku) rowBySku[sku] = i + 1;
+// //   }
+
+// //   lines.forEach(l => {
+// //     const sku = l.sku;
+// //     const qty = Number(l.qty || 0);
+// //     let row = rowBySku[sku];
+// //     if (!row) {
+// //       row = sh.getLastRow() + 1;
+// //       sh.getRange(row, 1).setValue(sku);
+// //     }
+// //     const prev = Number(sh.getRange(row, dateCol).getValue()) || 0;
+// //     sh.getRange(row, dateCol).setValue(prev + qty);
+// //   });
+// // }
+
+// // // Apply a dispatch (deduct available + add to dispatch today)
+// // function applyDispatchToEngine(poLines, today) {
+// //   today = today || new Date();
+// //   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ENGINE_SHEET_NAME);
+// //   if (!sh) throw new Error("Inventory Engine not found");
+// //   const data = sh.getDataRange().getValues();
+// //   const idx = { sku: 0, disp: 3, avail: 4, ts: 5 };
+// //   const rowBySku = {};
+// //   for (let i = 1; i < data.length; i++) {
+// //     const sku = (data[i][idx.sku] || "").toString().trim();
+// //     if (sku) rowBySku[sku] = i + 1;
+// //   }
+
+// //   poLines.forEach(l => {
+// //     const row = rowBySku[l.sku];
+// //     if (!row) return;
+// //     const curDisp = Number(sh.getRange(row, idx.disp + 1).getValue()) || 0;
+// //     const curAvail = Number(sh.getRange(row, idx.avail + 1).getValue()) || 0;
+// //     const add = Number(l.qty || 0);
+// //     sh.getRange(row, idx.disp + 1).setValue(curDisp + add);
+// //     sh.getRange(row, idx.avail + 1).setValue(curAvail - add);
+// //     sh.getRange(row, idx.ts + 1).setValue(today);
+// //   });
+
+// //   updateDailyDispatchSheet(poLines, today);
+// // }
+
+// // // Row-wise ledger (timestamped)
+// // function writeDispatchLedger(poNo, poLines, city, state) {
+// //   const ss = SpreadsheetApp.getActiveSpreadsheet();
+// //   const sh = ensureSheet(ss, LEDGER_SHEET_NAME, ["Timestamp","PO No","SKU","Qty","City","State"]);
+// //   const ts = new Date();
+// //   const rows = poLines.map(l => [ts, poNo, l.sku, Number(l.qty || 0), city || "", state || ""]);
+// //   sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+// // }
+
+// // // Optional long-form daily log (rows)
+// // function writeDailyDispatch(poNo, poLines, today) {
+// //   const ss = SpreadsheetApp.getActiveSpreadsheet();
+// //   const sh = ensureSheet(ss, "Daily Dispatch (Rows)", ["Date","PO No","SKU","Qty"]);
+// //   const rows = poLines.map(l => [
+// //     Utilities.formatDate(today, Session.getScriptTimeZone(), "dd-MM-yyyy"),
+// //     poNo, l.sku, Number(l.qty || 0)
+// //   ]);
+// //   sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+// // }
+
+// // /****************************************************
+// //  * E) Hold Tracker + Promotion
+// //  ****************************************************/
+// // function writeHoldTracker(poMeta, poLines, reason, availabilityAtDecision) {
+// //   const ss = SpreadsheetApp.getActiveSpreadsheet();
+// //   const sh = ensureSheet(ss, HOLD_SHEET_NAME, [
+// //     "PO No","Q Comm Name","SKU","PO Qty","City","State","Reason","Available at Decision","Remarks Change Date","PO Expiry Date"
+// //   ]);
+// //   const rows = poLines.map(l => [
+// //     poMeta.poNo, poMeta.qcomm || "", l.sku, Number(l.qty || 0),
+// //     poMeta.city || "", poMeta.state || "",
+// //     reason || "Shortage", availabilityAtDecision || "", "", poMeta.expiry || ""
+// //   ]);
+// //   sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+// // }
+
+// // // Example: promote a PO from Hold → Dispatch by PO number
+// // // Assumes your Sheet2 columns (adjust indexes if your layout differs):
+// // //   Col 2 (B): PO No
+// // //   Col 7 (G): Internal SKU
+// // //   Col 13 (M): Dispatch Qty
+// // //   Col 22 (V): Remarks ("Hold"/"Dispatch")
+// // function promoteHoldToDispatch(poNo) {
+// //   const ss = SpreadsheetApp.getActiveSpreadsheet();
+// //   const sheet2 = ss.getSheetByName("Sheet2");
+// //   if (!sheet2) throw new Error("Sheet2 not found");
+
+// //   const rows = sheet2.getDataRange().getValues();
+// //   const poLines = [];
+
+// //   for (let i = 1; i < rows.length; i++) {
+// //     if (rows[i][1] === poNo && rows[i][21] === "Hold") {
+// //       const sku = rows[i][6];   // Internal SKU
+// //       const qty = rows[i][12];  // Dispatch Qty
+// //       poLines.push({ sku, qty });
+// //       // Flip remarks to Dispatch
+// //       sheet2.getRange(i + 1, 22).setValue("Dispatch");
+// //     }
+// //   }
+
+// //   // Apply dispatch to Engine + Daily Dispatch
+// //   applyDispatchToEngine(poLines, new Date());
+// // }
+
+// // /****************************************************
+// //  * F) Generate PO Excel + Save URL back to log sheet
+// //  ****************************************************/
+
+// // /**
+// //  * Minimal generator — creates a Google Sheet for the PO lines,
+// //  * optionally moves it into a Drive folder, and returns the file URL.
+// //  * Adjust this to your Tally export format as needed.
+// //  */
+// // function generatePOExcel(poNo, poLines, folderId) {
+// //   const name = "Dispatch_PO_" + poNo;
+// //   const ss = SpreadsheetApp.create(name);
+// //   const sh = ss.getActiveSheet();
+// //   sh.clear();
+// //   sh.appendRow(["SKU", "Qty", "Internal SKU", "Dispatch Qty"]);
+// //   poLines.forEach(l => {
+// //     const sku = l.sku;
+// //     const qty = Number(l.qty || 0);
+// //     sh.appendRow([sku, qty, sku, qty]); // adjust to your final schema
+// //   });
+
+// //   const file = DriveApp.getFileById(ss.getId());
+// //   if (folderId) {
+// //     try {
+// //       const folder = DriveApp.getFolderById(folderId);
+// //       folder.addFile(file);
+// //       DriveApp.getRootFolder().removeFile(file); // keep Drive tidy
+// //     } catch (e) {
+// //       Logger.log("Folder move failed: " + e);
+// //     }
+// //   }
+// //   return ss.getUrl();
+// // }
+
+// // /**
+// //  * Generate PO file and write back URL to a log sheet (e.g., Sheet1).
+// //  * Assumes PO number is in column C of the log sheet (adjust if needed).
+// //  */
+// // function generatePOExcelAndSaveURL(poNo, poLines, folderId, logSheetName) {
+// //   const ss = SpreadsheetApp.getActiveSpreadsheet();
+// //   const logSheet = ss.getSheetByName(logSheetName);
+// //   if (!logSheet) throw new Error("Log sheet not found: " + logSheetName);
+
+// //   // 1) Create file & get URL
+// //   const fileUrl = generatePOExcel(poNo, poLines, folderId);
+
+// //   // 2) Find PO row in log sheet
+// //   const data = logSheet.getDataRange().getValues();
+// //   let poRow = -1;
+// //   for (let i = 1; i < data.length; i++) { // assume row 1 is header
+// //     if (data[i][2] === poNo) {             // column C = index 2
+// //       poRow = i + 1;                        // 1-based
+// //       break;
+// //     }
+// //   }
+
+// //   // 3) Write URL to column H (adjust as needed)
+// //   const urlCol = 8; // H
+// //   if (poRow !== -1) {
+// //     logSheet.getRange(poRow, urlCol).setValue(fileUrl);
+// //   } else {
+// //     Logger.log("PO Number not found in " + logSheetName + ": " + poNo);
+// //   }
+
+// //   return fileUrl;
+// // }
+
+// // function getSkuPolicyMap_() {
+// //   const ss = SpreadsheetApp.getActiveSpreadsheet();
+// //   const sh = ss.getSheetByName("SKU Policy"); // A: SKU, B: Policy
+// //   const map = {};
+// //   if (!sh) return map; // optional
+// //   const vals = sh.getDataRange().getValues();
+// //   for (let i = 1; i < vals.length; i++) {
+// //     const sku = (vals[i][0] || "").toString().trim();
+// //     const pol = (vals[i][1] || "").toString().trim().toUpperCase();
+// //     if (!sku) continue;
+// //     if (pol === "LOW_SUGAR" || pol === "ZERO_SUGAR" || pol === "GOOD_TRIP") {
+// //       map[sku] = pol;
+// //     }
+// //   }
+// //   return map;
+// // }
+
+// // function inferPolicyFromName_(sku) {
+// //   const s = (sku || "").toString().toLowerCase();
+// //   if (!s) return "";
+// //   // tweak/add keywords as needed
+// //   if (s.includes("low sugar") || s.includes("low-sugar") || s.includes("ls ")) return "LOW_SUGAR";
+// //   if (s.includes("zero sugar") || s.includes("zero-sugar") || s.includes("zs ")) return "ZERO_SUGAR";
+// //   if (s.includes("good trip") || s.includes("goodtrip") || s.includes("gt ")) return "GOOD_TRIP";
+// //   return "";
+// // }
+
+// // function policyDeduction_(policy) {
+// //   switch ((policy || "").toUpperCase()) {
+// //     case "LOW_SUGAR":  return 600;
+// //     case "ZERO_SUGAR": return 300;
+// //     case "GOOD_TRIP":  return 180;
+// //     default:           return 0;
+// //   }
+// // }
+
+// // function getPolicyForSku_(sku, policyMap) {
+// //   if (policyMap && policyMap[sku]) return policyMap[sku];
+// //   return inferPolicyFromName_(sku);
+// // }
+
+// // function normalizeKey_(s) {
+// //   return String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+// // }
+
+// // function getSkuPolicyMap_() {
+// //   const ss = SpreadsheetApp.getActiveSpreadsheet();
+// //   const sh = ss.getSheetByName("SKU Policy");
+// //   const map = {};
+// //   if (!sh) return map;
+// //   const vals = sh.getDataRange().getValues();
+// //   for (let i = 1; i < vals.length; i++) {
+// //     const sku = (vals[i][0] || "").toString().trim();
+// //     const pol = (vals[i][1] || "").toString().trim().toUpperCase();
+// //     if (!sku) continue;
+// //     if (pol === "LOW_SUGAR" || pol === "ZERO_SUGAR" || pol === "GOOD_TRIP") {
+// //       map[normalizeKey_(sku)] = pol; // <-- normalized key
+// //     }
+// //   }
+// //   return map;
+// // }
+
+// // function inferPolicyFromName_(sku) {
+// //   const s = normalizeKey_(sku);
+// //   if (s.includes("low sugar"))  return "LOW_SUGAR";
+// //   if (s.includes("zero sugar")) return "ZERO_SUGAR";
+// //   if (s.includes("good trip"))  return "GOOD_TRIP";
+// //   return "";
+// // }
+
+// // function policyDeduction_(policy) {
+// //   switch ((policy || "").toUpperCase()) {
+// //     case "LOW_SUGAR":  return 600;
+// //     case "ZERO_SUGAR": return 300;
+// //     case "GOOD_TRIP":  return 180;
+// //     default:           return 0;
+// //   }
+// // }
+
+// // function getPolicyForSku_(sku, policyMap) {
+// //   const byMap = policyMap[normalizeKey_(sku)];
+// //   return byMap || inferPolicyFromName_(sku);
+// // }
+
+/****************************************************
+ * InventorySheet.gs — Toyo Kombucha (CLEAN / DEDUPED)
+ * Snapshot engine with Holiday+Sunday skip, alerts,
+ * and one-off retry triggers. Includes dispatch utils.
+ ****************************************************/
+
+/***** CONFIG (declare once in the project) *****/
+const ALERT_EMAILS         = ["data-analyst@toyokombucha.com", "ops@toyokombucha.com"];
+const STATUS_SHEET         = "Inventory Engine";        // Where the status box lives
+const STATUS_ANCHOR_CELL   = "H2";                      // Top-left cell of status box
+const INVENTORY_FILE_ID    = "1f0qQ6s_I9pGw8IlYDHd5RQKX9FBzit6gV6VJ4kfGcpE"; // FG Stock workbook ID
+const ENGINE_SHEET_NAME    = "Inventory Engine";        // Engine output table (also used by processors)
+const HOLD_SHEET_NAME      = "PO Hold Tracker";         // Optional tracker for holds
+const LEDGER_SHEET_NAME    = "PO Dispatch Ledger";      // Row-wise dispatch log
+
+// Retry controls
+const MAX_RETRY_PER_DAY    = 6;                         // Safety cap to avoid loops
+const RETRY_DELAY_MINUTES  = 60;                        // Re-run after 60 minutes
+const RETRY_HANDLER_FN     = "refreshInventoryEngineRetry";
+
+/***** UTIL: Date/time, email, sheets *****/
+function fmtDate(d) {
+  const tz = Session.getScriptTimeZone();
+  return Utilities.formatDate(d, tz, "dd-MM-yyyy");
+}
+function fmtTime(d) {
+  const tz = Session.getScriptTimeZone();
+  return Utilities.formatDate(d, tz, "HH:mm:ss");
+}
+function sendAlert(subject, body) {
+  try {
+    MailApp.sendEmail(ALERT_EMAILS.join(","), subject, body);
+  } catch (e) {
+    Logger.log("sendAlert error: " + e);
+  }
+}
+function ensureSheet(ss, name, headers) {
+  let sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    if (headers && headers.length) sh.appendRow(headers);
+  }
+  return sh;
+}
+function setStatusBox({ date, time, skus, note }) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ensureSheet(ss, STATUS_SHEET);
+  const anchor = sh.getRange(STATUS_ANCHOR_CELL);
+  const r = anchor.getRow(), c = anchor.getColumn();
+  const box = [
+    ["Last Snapshot Date", date || ""],
+    ["Last Snapshot Time", time || ""],
+    ["SKUs Snapped", skus != null ? skus : ""],
+    ["Snapshot Notes", note || ""],
+  ];
+  sh.getRange(r, c, box.length, 2).setValues(box);
+}
+function withCtx_(msg, ctx) {
+  return (ctx ? `[${ctx}] ` : "") + msg;
+}
+
+/***** HOLIDAYS: header-safe reader (A2:A...) *****/
+function getHolidaySet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName("Holiday List");
+  const set = new Set();
+  if (!sh) return set; // optional sheet
+
+  const tz = Session.getScriptTimeZone();
+  const lastRow = sh.getLastRow();
+  if (lastRow < 2) return set; // only header or empty
+
+  // Skip header (assumed in row 1)
+  const vals = sh.getRange(2, 1, lastRow - 1, 1).getValues();
+  vals.forEach(r => {
+    const v = r[0];
+    if (v instanceof Date) {
+      set.add(Utilities.formatDate(v, tz, "dd-MM-yyyy"));
+    } else if (typeof v === "string" && v.trim()) {
+      // Allow preformatted dd-MM-yyyy strings
+      set.add(v.trim());
+    }
+  });
+  return set;
+}
+
+/***** LAST WORKING DAY: skip Sundays + holidays *****/
+function findLastWorkingDate_(today) {
+  const tz = Session.getScriptTimeZone();
+  const holidays = getHolidaySet_();
+  // Start from yesterday
+  let d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+
+  while (true) {
+    const dStr = Utilities.formatDate(d, tz, "dd-MM-yyyy");
+    const isSunday  = d.getDay() === 0;     // Sunday
+    const isHoliday = holidays.has(dStr);   // Listed holiday
+    if (!isSunday && !isHoliday) return d;  // Found a working day
+    d = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
+  }
+}
+
+/***** RETRY HELPERS *****/
+function getRetryKeyForToday_() {
+  const tz = Session.getScriptTimeZone();
+  const today = Utilities.formatDate(new Date(), tz, "yyyyMMdd");
+  return "INVENTORY_RETRY_COUNT_" + today;
+}
+function incRetryCount_() {
+  const props = PropertiesService.getScriptProperties();
+  const key = getRetryKeyForToday_();
+  const n = parseInt(props.getProperty(key) || "0", 10) + 1;
+  props.setProperty(key, String(n));
+  return n;
+}
+function getRetryCount_() {
+  const props = PropertiesService.getScriptProperties();
+  const key = getRetryKeyForToday_();
+  return parseInt(props.getProperty(key) || "0", 10);
+}
+function deleteExistingRetryTriggers_() {
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === RETRY_HANDLER_FN)
+    .forEach(t => ScriptApp.deleteTrigger(t));
+}
+function scheduleInventoryRetry_(minutes, reasonNote) {
+  // Keep only one pending retry
+  deleteExistingRetryTriggers_();
+
+  // Respect daily cap
+  const current = getRetryCount_();
+  if (current >= MAX_RETRY_PER_DAY) {
+    sendAlert(
+      "FG Snapshot RETRY-LIMIT REACHED",
+      `No updated inventory found.\nDaily retry cap (${MAX_RETRY_PER_DAY}) reached for ${fmtDate(new Date())}.\nReason: ${reasonNote || "-"}`
+    );
+    return false;
+  }
+
+  ScriptApp.newTrigger(RETRY_HANDLER_FN)
+    .timeBased()
+    .after(minutes * 60 * 1000)
+    .create();
+
+  sendAlert(
+    "FG Snapshot RETRY SCHEDULED",
+    `Reason: ${reasonNote || "No updated inventory"}\nNext attempt in ~${minutes} minutes.`
+  );
+  return true;
+}
+
+/***** MENU *****/
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu("Inventory")
+    .addItem("Run Morning Snapshot Now", "refreshInventoryEngineTodayOnly")
+    .addToUi();
+}
+
+/***** TRIGGERS *****/
+function createMorningSnapshotTrigger() {
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === "refreshInventoryEngineTodayOnly")
+    .forEach(t => ScriptApp.deleteTrigger(t));
+
+  ScriptApp.newTrigger("refreshInventoryEngineTodayOnly")
+    .timeBased()
+    .atHour(12)      // 12:20 IST; change as needed
+    .nearMinute(20)
+    .everyDays(1)
+    .create();
+}
+function refreshInventoryEngineRetry() {
+  const count = incRetryCount_();
+  refreshInventoryEngineTodayOnly(true, `retry#${count}`);
+}
+
+/***** AUTH HELPER (run once manually to grant scopes) *****/
+function authorizeSheetsAccess() {
+  const activeName = SpreadsheetApp.getActiveSpreadsheet().getName();
+  const fg = SpreadsheetApp.openById(INVENTORY_FILE_ID).getName();
+  Logger.log("Authorized. Active: " + activeName + " | External FG: " + fg);
+  SpreadsheetApp.getUi().alert("Sheets access authorized!\nFG File: " + fg);
+}
+
+/****************************************************
+ * A) MORNING SNAPSHOT (Last working day only)
+ ****************************************************/
+function refreshInventoryEngineTodayOnly(allowRetry, contextNote) {
+  allowRetry = (allowRetry !== false); // default true
+  const started = new Date(), tz = Session.getScriptTimeZone();
+  const todayStr = fmtDate(started);
+  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const engSh = ensureSheet(ss, ENGINE_SHEET_NAME, [
+      "SKU","Snapshot Date","Current Inventory","Dispatch (Today)","Available Quantity","Last Update TS"
+    ]);
+    engSh.setFrozenRows(1);
+
+    // Idempotency: if today's snapshot already exists, skip
+    if (engSh.getLastRow() > 1) {
+      const snaps = engSh.getRange(2, 2, engSh.getLastRow() - 1, 1)
+        .getValues().map(r => String(r[0] || ""));
+      if (snaps.some(s => s === todayStr)) {
+        setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: "", note: "Snapshot already applied today – skipped." });
+        return;
+      }
+    }
+
+    // Pick last working day (yesterday, skipping Sundays & holidays)
+    const now = new Date();
+    const candidateDate = findLastWorkingDate_(now);
+    const candidateMonthName = Utilities.formatDate(candidateDate, tz, "MMMM");
+    const candidateDayNum = candidateDate.getDate();
+
+    // Open FG sheet for candidate month
+    const fgFile = SpreadsheetApp.openById(INVENTORY_FILE_ID);
+    const sheet = fgFile.getSheetByName("FG Stock " + candidateMonthName);
+
+    if (!sheet) {
+      const m = `FG Stock sheet not found for ${candidateMonthName}.`;
+      setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+      sendAlert("FG Snapshot WARNING: No Updated Inventory", withCtx_(m, contextNote));
+      if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+      return;
+    }
+
+    const data = sheet.getDataRange().getValues();
+    if (data.length < 3) {
+      const m = `FG Stock has insufficient rows for ${candidateMonthName}.`;
+      setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+      sendAlert("FG Snapshot WARNING: No Updated Inventory", withCtx_(m, contextNote));
+      if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+      return;
+    }
+
+    const headers = data[1];
+    const descCol = headers.indexOf("Description");
+    if (descCol === -1) {
+      const m = "'Description' column not found.";
+      setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+      sendAlert("FG Snapshot FAILED", withCtx_(m, contextNote));
+      if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+      return;
+    }
+
+    // Find column for candidate day number
+    const dayCol = headers.findIndex(h => Number.isFinite(Number(h)) && parseInt(h, 10) === candidateDayNum);
+    if (dayCol === -1) {
+      const m = `No column for day ${candidateDayNum} in ${candidateMonthName}.`;
+      setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+      sendAlert("FG Snapshot WARNING: No Updated Inventory", withCtx_(m, contextNote));
+      if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+      return;
+    }
+
+    // Ensure column has numeric stock somewhere
+    let hasNums = false;
+    for (let r = 2; r < data.length; r++) {
+      const v = data[r][dayCol];
+      if (typeof v === "number" && !isNaN(v)) { hasNums = true; break; }
+    }
+    if (!hasNums) {
+      const m = `No numeric stock in day ${candidateDayNum} (${candidateMonthName}).`;
+      setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+      sendAlert("FG Snapshot WARNING: No Updated Inventory", withCtx_(m, contextNote));
+      if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+      return;
+    }
+
+    // Build snapshot rows (policy-aware Available Quantity)
+    const nowTs = new Date();
+    const out = [];
+
+    const skuPolicyMap = getSkuPolicyMap_(); // optional sheet-based map
+
+    for (let r = 2; r < data.length; r++) {
+      const sku = (data[r][descCol] || "").toString().trim();
+      if (!sku) continue;
+
+      const cur = Number(data[r][dayCol]) || 0;
+
+      // Determine policy & apply deduction
+      const policy = getPolicyForSku_(sku, skuPolicyMap);
+      const deduct = policyDeduction_(policy);
+      const avail = Math.max(0, cur - deduct);
+
+      out.push([sku, todayStr, cur, 0, avail, nowTs]);
+    }
+
+    // Clear body and write once
+    if (engSh.getLastRow() > 1) engSh.getRange(2, 1, engSh.getMaxRows() - 1, 6).clearContent();
+    if (out.length) engSh.getRange(2, 1, out.length, 6).setValues(out);
+
+    // Formats
+    engSh.getRange("B2:B").setNumberFormat("dd-mm-yyyy");
+    engSh.getRange("F2:F").setNumberFormat("dd-mm-yyyy hh:mm:ss");
+
+    const note = `OK (used ${candidateDayNum} ${candidateMonthName} as last working day)` + (contextNote ? ` | ${contextNote}` : "");
+    setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: out.length, note });
+    sendAlert(
+      "FG Snapshot SUCCESS",
+      withCtx_(`Applied to ${out.length} SKUs on ${todayStr} using ${candidateDayNum} ${candidateMonthName} (last working day).`, contextNote)
+    );
+
+  } catch (e) {
+    setStatusBox({ date: fmtDate(new Date()), time: fmtTime(new Date()), skus: 0, note: "ERROR: " + e.message });
+    sendAlert("FG Snapshot ERROR", withCtx_(e.stack || e.message, contextNote));
+    throw e;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/****************************************************
+ * B) SKU Normalization (mapper for other modules)
+ ****************************************************/
+function getSmartSKUMapper() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName("Tally SKU Mapper");
+  if (!sheet) return {};
+  const data = sheet.getDataRange().getValues();
+  const map = {};
+  for (let i = 1; i < data.length; i++) {
+    const vendor = (data[i][0] || "").toLowerCase().trim();
+    const vendorSKU = (data[i][1] || "").toLowerCase().trim();
+    const inventorySKU = (data[i][3] || "").toString().trim();
+    if (!map[vendor]) map[vendor] = {};
+    map[vendor][vendorSKU] = { inventory: inventorySKU };
+  }
+  return map;
+}
+function normalizeSKU(domain, vendorSku) {
+  const mapper = getSmartSKUMapper();
+  const v  = (domain || "").toLowerCase();
+  const vs = (vendorSku || "").toLowerCase().trim();
+  if (mapper[v] && mapper[v][vs] && mapper[v][vs].inventory) return mapper[v][vs].inventory;
+  return (vendorSku || "").toString().trim();
+}
+
+/****************************************************
+ * C) Availability & PO Decision
+ ****************************************************/
+function getEngineAvailabilityMap() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ENGINE_SHEET_NAME);
+  if (!sh) throw new Error("Inventory Engine not found.");
+  const data = sh.getDataRange().getValues();
+  const idx = { sku: 0, avail: 4 };
+  const map = {};
+  for (let i = 1; i < data.length; i++) {
+    const sku = (data[i][idx.sku] || "").toString().trim();
+    if (!sku) continue;
+    map[sku] = Number(data[i][idx.avail]) || 0;
+  }
+  return map;
+}
+function decidePO(poLines /* [{sku, qty, amount}] */, availabilityMap, poTotalAmount) {
+  if (poTotalAmount < 5000) return { remarks: "Cancel", anyHold: false };
+  let anyHold = false;
+  for (const ln of poLines) {
+    const avail = availabilityMap[ln.sku] || 0;
+    if (Number(ln.qty || 0) > avail) { anyHold = true; break; }
+  }
+  return { remarks: anyHold ? "Hold" : "Dispatch", anyHold };
+}
+
+/****************************************************
+ * D) Dispatch Application + Logs
+ ****************************************************/
+// Wide daily table (SKU rows, date columns)
+function updateDailyDispatchSheet(lines, date) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheetName = "Daily Dispatch";
+  const sh = ensureSheet(ss, sheetName, ["SKU"]);
+  const dateStr = Utilities.formatDate(date, Session.getScriptTimeZone(), "dd-MM-yyyy");
+
+  const headers = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].map(h => String(h || ""));
+  let dateCol = headers.indexOf(dateStr) + 1;
+  if (dateCol === 0) {
+    sh.insertColumnAfter(sh.getLastColumn());
+    dateCol = sh.getLastColumn();
+    sh.getRange(1, dateCol).setValue(dateStr);
+  }
+
+  const data = sh.getDataRange().getValues();
+  const rowBySku = {};
+  for (let i = 1; i < data.length; i++) {
+    const sku = data[i][0];
+    if (sku) rowBySku[sku] = i + 1;
+  }
+
+  lines.forEach(l => {
+    const sku = l.sku;
+    const qty = Number(l.qty || 0);
+    let row = rowBySku[sku];
+    if (!row) {
+      row = sh.getLastRow() + 1;
+      sh.getRange(row, 1).setValue(sku);
+    }
+    const prev = Number(sh.getRange(row, dateCol).getValue()) || 0;
+    sh.getRange(row, dateCol).setValue(prev + qty);
+  });
+}
+
+// Apply a dispatch (deduct available + add to dispatch today)
+function applyDispatchToEngine(poLines, today) {
+  today = today || new Date();
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ENGINE_SHEET_NAME);
+  if (!sh) throw new Error("Inventory Engine not found");
+  const data = sh.getDataRange().getValues();
+  const idx = { sku: 0, disp: 3, avail: 4, ts: 5 };
+  const rowBySku = {};
+  for (let i = 1; i < data.length; i++) {
+    const sku = (data[i][idx.sku] || "").toString().trim();
+    if (sku) rowBySku[sku] = i + 1;
+  }
+
+  poLines.forEach(l => {
+    const row = rowBySku[l.sku];
+    if (!row) return;
+    const curDisp  = Number(sh.getRange(row, idx.disp + 1).getValue()) || 0;
+    const curAvail = Number(sh.getRange(row, idx.avail + 1).getValue()) || 0;
+    const add = Number(l.qty || 0);
+    sh.getRange(row, idx.disp  + 1).setValue(curDisp + add);
+    sh.getRange(row, idx.avail + 1).setValue(curAvail - add);
+    sh.getRange(row, idx.ts    + 1).setValue(today);
+  });
+
+  updateDailyDispatchSheet(poLines, today);
+}
+
+// Row-wise ledger (timestamped)
+function writeDispatchLedger(poNo, poLines, city, state) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ensureSheet(ss, LEDGER_SHEET_NAME, ["Timestamp","PO No","SKU","Qty","City","State"]);
+  const ts = new Date();
+  const rows = poLines.map(l => [ts, poNo, l.sku, Number(l.qty || 0), city || "", state || ""]);
+  sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+}
+
+// Optional long-form daily log (rows)
+function writeDailyDispatch(poNo, poLines, today) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ensureSheet(ss, "Daily Dispatch (Rows)", ["Date","PO No","SKU","Qty"]);
+  const rows = poLines.map(l => [
+    Utilities.formatDate(today, Session.getScriptTimeZone(), "dd-MM-yyyy"),
+    poNo, l.sku, Number(l.qty || 0)
+  ]);
+  sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+}
+
+/****************************************************
+ * E) Hold Tracker + Promotion
+ ****************************************************/
+function writeHoldTracker(poMeta, poLines, reason, availabilityAtDecision) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ensureSheet(ss, HOLD_SHEET_NAME, [
+    "PO No","Q Comm Name","SKU","PO Qty","City","State","Reason","Available at Decision","Remarks Change Date","PO Expiry Date"
+  ]);
+  const rows = poLines.map(l => [
+    poMeta.poNo, poMeta.qcomm || "", l.sku, Number(l.qty || 0),
+    poMeta.city || "", poMeta.state || "",
+    reason || "Shortage", availabilityAtDecision || "", "", poMeta.expiry || ""
+  ]);
+  sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+}
+
+// Promote a PO from Hold → Dispatch by PO number
+// Assumes in "Sheet2":
+//   Col 2 (B): PO No
+//   Col 7 (G): Internal SKU
+//   Col 13 (M): Dispatch Qty
+//   Col 22 (V): Remarks ("Hold"/"Dispatch")
+function promoteHoldToDispatch(poNo) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet2 = ss.getSheetByName("Sheet2");
+  if (!sheet2) throw new Error("Sheet2 not found");
+
+  const rows = sheet2.getDataRange().getValues();
+  const poLines = [];
+
+  for (let i = 1; i < rows.length; i++) {
+    if (rows[i][1] === poNo && rows[i][21] === "Hold") {
+      const sku = rows[i][6];   // Internal SKU
+      const qty = rows[i][12];  // Dispatch Qty
+      poLines.push({ sku, qty });
+      // Flip remarks to Dispatch
+      sheet2.getRange(i + 1, 22).setValue("Dispatch");
+    }
+  }
+
+  // Apply dispatch to Engine + Daily Dispatch
+  applyDispatchToEngine(poLines, new Date());
+}
+
+/****************************************************
+ * F) Generate PO Excel + Save URL back to log sheet
+ ****************************************************/
+function generatePOExcel(poNo, poLines, folderId) {
+  const name = "Dispatch_PO_" + poNo;
+  const ss = SpreadsheetApp.create(name);
+  const sh = ss.getActiveSheet();
+  sh.clear();
+  sh.appendRow(["SKU", "Qty", "Internal SKU", "Dispatch Qty"]);
+  poLines.forEach(l => {
+    const sku = l.sku;
+    const qty = Number(l.qty || 0);
+    sh.appendRow([sku, qty, sku, qty]); // adjust to your final schema
+  });
+
+  const file = DriveApp.getFileById(ss.getId());
+  if (folderId) {
+    try {
+      const folder = DriveApp.getFolderById(folderId);
+      folder.addFile(file);
+      DriveApp.getRootFolder().removeFile(file); // keep Drive tidy
+    } catch (e) {
+      Logger.log("Folder move failed: " + e);
+    }
+  }
+  return ss.getUrl();
+}
+
+function generatePOExcelAndSaveURL(poNo, poLines, folderId, logSheetName) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const logSheet = ss.getSheetByName(logSheetName);
+  if (!logSheet) throw new Error("Log sheet not found: " + logSheetName);
+
+  // 1) Create file & get URL
+  const fileUrl = generatePOExcel(poNo, poLines, folderId);
+
+  // 2) Find PO row in log sheet (PO in col C / index 2)
+  const data = logSheet.getDataRange().getValues();
+  let poRow = -1;
+  for (let i = 1; i < data.length; i++) {
+    if (data[i][2] === poNo) {
+      poRow = i + 1; // 1-based
+      break;
+    }
+  }
+
+  // 3) Write URL to column H (index 8)
+  const urlCol = 8; // H
+  if (poRow !== -1) {
+    logSheet.getRange(poRow, urlCol).setValue(fileUrl);
+  } else {
+    Logger.log("PO Number not found in " + logSheetName + ": " + poNo);
+  }
+
+  return fileUrl;
+}
+
+/****************************************************
+ * G) POLICY HELPERS (single, normalized-key versions)
+ ****************************************************/
+function normalizeKey_(s) {
+  return String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+function getSkuPolicyMap_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName("SKU Policy"); // A: SKU, B: Policy
+  const map = {};
+  if (!sh) return map; // optional
+  const vals = sh.getDataRange().getValues();
+  for (let i = 1; i < vals.length; i++) {
+    const sku = (vals[i][0] || "").toString().trim();
+    const pol = (vals[i][1] || "").toString().trim().toUpperCase();
+    if (!sku) continue;
+    if (pol === "LOW_SUGAR" || pol === "ZERO_SUGAR" || pol === "GOOD_TRIP") {
+      map[normalizeKey_(sku)] = pol; // normalized key
+    }
+  }
+  return map;
+}
+function inferPolicyFromName_(sku) {
+  const s = normalizeKey_(sku);
+  if (s.includes("low sugar"))  return "LOW_SUGAR";
+  if (s.includes("zero sugar")) return "ZERO_SUGAR";
+  if (s.includes("good trip"))  return "GOOD_TRIP";
+  return "";
+}
+function policyDeduction_(policy) {
+  switch ((policy || "").toUpperCase()) {
+    case "LOW_SUGAR":  return 600;
+    case "ZERO_SUGAR": return 300;
+    case "GOOD_TRIP":  return 180;
+    default:           return 0;
+  }
+}
+function getPolicyForSku_(sku, policyMap) {
+  const byMap = policyMap[normalizeKey_(sku)];
+  return byMap || inferPolicyFromName_(sku);
+}
+
+// /****************************************************
+//  * InventorySheet.gs — Toyo Kombucha
+//  * Snapshot engine with Holiday+Sunday skip, alerts,
+//  * one-off retry triggers, and TALLY-SKU-only canonical key.
+//  ****************************************************/
+
+// /***** CONFIG (declare here only; do NOT redeclare in other files) *****/
+// const ALERT_EMAILS = ["data-analyst@toyokombucha.com", "ops@toyokombucha.com"];
+// const STATUS_SHEET = "Inventory Engine";
+// const STATUS_ANCHOR_CELL = "H2";
+// const INVENTORY_FILE_ID = "1f0qQ6s_I9pGw8IlYDHd5RQKX9FBzit6gV6VJ4kfGcpE"; // FG Stock workbook
+// const ENGINE_SHEET_NAME = "Inventory Engine";
+// const HOLD_SHEET_NAME = "PO Hold Tracker";
+// const LEDGER_SHEET_NAME = "PO Dispatch Ledger";
+
+// // Retry controls
+// const MAX_RETRY_PER_DAY = 6;
+// const RETRY_DELAY_MINUTES = 60;
+// const RETRY_HANDLER_FN = "refreshInventoryEngineRetry";
+
+// /***** UTIL: Date/time, email, sheets *****/
+// function fmtDate(d) {
+//   const tz = Session.getScriptTimeZone();
+//   return Utilities.formatDate(d, tz, "dd-MM-yyyy");
+// }
+// function fmtTime(d) {
+//   const tz = Session.getScriptTimeZone();
+//   return Utilities.formatDate(d, tz, "HH:mm:ss");
+// }
+// function sendAlert(subject, body) {
+//   try { MailApp.sendEmail(ALERT_EMAILS.join(","), subject, body); }
+//   catch (e) { Logger.log("sendAlert error: " + e); }
+// }
+// function ensureSheet(ss, name, headers) {
+//   let sh = ss.getSheetByName(name);
+//   if (!sh) {
+//     sh = ss.insertSheet(name);
+//     if (headers && headers.length) sh.appendRow(headers);
+//   }
+//   return sh;
+// }
+// function setStatusBox({ date, time, skus, note }) {
+//   const ss = SpreadsheetApp.getActiveSpreadsheet();
+//   const sh = ensureSheet(ss, STATUS_SHEET);
+//   const anchor = sh.getRange(STATUS_ANCHOR_CELL);
+//   const r = anchor.getRow(), c = anchor.getColumn();
+//   const box = [
+//     ["Last Snapshot Date", date || ""],
+//     ["Last Snapshot Time", time || ""],
+//     ["SKUs Snapped", skus != null ? skus : ""],
+//     ["Snapshot Notes", note || ""],
+//   ];
+//   sh.getRange(r, c, box.length, 2).setValues(box);
+// }
+// function withCtx_(msg, ctx) { return (ctx ? `[${ctx}] ` : "") + msg; }
+
+// /***** HOLIDAYS: header-safe reader (A2:A...) *****/
+// function getHolidaySet_() {
+//   const ss = SpreadsheetApp.getActiveSpreadsheet();
+//   const sh = ss.getSheetByName("Holiday List");
+//   const set = new Set();
+//   if (!sh) return set;
+
+//   const tz = Session.getScriptTimeZone();
+//   const lastRow = sh.getLastRow();
+//   if (lastRow < 2) return set;
+
+//   const vals = sh.getRange(2, 1, lastRow - 1, 1).getValues();
+//   vals.forEach(r => {
+//     const v = r[0];
+//     if (v instanceof Date) {
+//       set.add(Utilities.formatDate(v, tz, "dd-MM-yyyy"));
+//     } else if (typeof v === "string" && v.trim()) {
+//       set.add(v.trim());
+//     }
+//   });
+//   return set;
+// }
+
+// /***** LAST WORKING DAY: skip Sundays + holidays *****/
+// function findLastWorkingDate_(today) {
+//   const tz = Session.getScriptTimeZone();
+//   const holidays = getHolidaySet_();
+//   let d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+//   while (true) {
+//     const dStr = Utilities.formatDate(d, tz, "dd-MM-yyyy");
+//     const isSunday = d.getDay() === 0;
+//     const isHoliday = holidays.has(dStr);
+//     if (!isSunday && !isHoliday) return d;
+//     d = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
+//   }
+// }
+
+// /***** RETRY HELPERS *****/
+// function getRetryKeyForToday_() {
+//   const tz = Session.getScriptTimeZone();
+//   const today = Utilities.formatDate(new Date(), tz, "yyyyMMdd");
+//   return "INVENTORY_RETRY_COUNT_" + today;
+// }
+// function incRetryCount_() {
+//   const props = PropertiesService.getScriptProperties();
+//   const key = getRetryKeyForToday_();
+//   const n = parseInt(props.getProperty(key) || "0", 10) + 1;
+//   props.setProperty(key, String(n));
+//   return n;
+// }
+// function getRetryCount_() {
+//   const props = PropertiesService.getScriptProperties();
+//   const key = getRetryKeyForToday_();
+//   return parseInt(props.getProperty(key) || "0", 10);
+// }
+// function deleteExistingRetryTriggers_() {
+//   ScriptApp.getProjectTriggers()
+//     .filter(t => t.getHandlerFunction() === RETRY_HANDLER_FN)
+//     .forEach(t => ScriptApp.deleteTrigger(t));
+// }
+// function scheduleInventoryRetry_(minutes, reasonNote) {
+//   deleteExistingRetryTriggers_();
+//   const current = getRetryCount_();
+//   if (current >= MAX_RETRY_PER_DAY) {
+//     sendAlert("FG Snapshot RETRY-LIMIT REACHED",
+//       `No updated inventory found.\nDaily retry cap (${MAX_RETRY_PER_DAY}) reached for ${fmtDate(new Date())}.\nReason: ${reasonNote || "-"}`);
+//     return false;
+//   }
+//   ScriptApp.newTrigger(RETRY_HANDLER_FN).timeBased().after(minutes * 60 * 1000).create();
+//   sendAlert("FG Snapshot RETRY SCHEDULED", `Reason: ${reasonNote || "No updated inventory"}\nNext attempt in ~${minutes} minutes.`);
+//   return true;
+// }
+
+// /***** MENU + TRIGGERS *****/
+// function onOpen() {
+//   SpreadsheetApp.getUi().createMenu("Inventory")
+//     .addItem("Run Morning Snapshot Now", "refreshInventoryEngineTodayOnly")
+//     .addToUi();
+// }
+// function createMorningSnapshotTrigger() {
+//   ScriptApp.getProjectTriggers()
+//     .filter(t => t.getHandlerFunction() === "refreshInventoryEngineTodayOnly")
+//     .forEach(t => ScriptApp.deleteTrigger(t));
+//   ScriptApp.newTrigger("refreshInventoryEngineTodayOnly").timeBased().atHour(12).nearMinute(20).everyDays(1).create();
+// }
+// function refreshInventoryEngineRetry() {
+//   const count = incRetryCount_();
+//   refreshInventoryEngineTodayOnly(true, `retry#${count}`);
+// }
+
+// /***** AUTH HELPER (run once) *****/
+// function authorizeSheetsAccess() {
+//   const activeName = SpreadsheetApp.getActiveSpreadsheet().getName();
+//   const fg = SpreadsheetApp.openById(INVENTORY_FILE_ID).getName();
+//   Logger.log("Authorized. Active: " + activeName + " | External FG: " + fg);
+//   SpreadsheetApp.getUi().alert("Sheets access authorized!\nFG File: " + fg);
+// }
+
+// /****************************************************
+//  * A) MORNING SNAPSHOT (Last working day only)
+//  * - Writes Inventory Engine keyed by TALLY SKU (FG “Description”)
+//  ****************************************************/
+// function refreshInventoryEngineTodayOnly(allowRetry, contextNote) {
+//   allowRetry = (allowRetry !== false);
+//   const started = new Date(), tz = Session.getScriptTimeZone();
+//   const todayStr = fmtDate(started);
+//   const lock = LockService.getScriptLock(); lock.waitLock(30000);
+
+//   try {
+//     const ss = SpreadsheetApp.getActiveSpreadsheet();
+//     const engSh = ensureSheet(ss, ENGINE_SHEET_NAME, [
+//       "SKU","Snapshot Date","Current Inventory","Dispatch (Today)","Available Quantity","Last Update TS"
+//     ]);
+//     engSh.setFrozenRows(1);
+
+//     // idempotency
+//     if (engSh.getLastRow() > 1) {
+//       const snaps = engSh.getRange(2, 2, engSh.getLastRow() - 1, 1).getValues().map(r => String(r[0] || ""));
+//       if (snaps.some(s => s === todayStr)) {
+//         setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: "", note: "Snapshot already applied today – skipped." });
+//         return;
+//       }
+//     }
+
+//     // pick last working day
+//     const candidateDate = findLastWorkingDate_(new Date());
+//     const candidateMonthName = Utilities.formatDate(candidateDate, tz, "MMMM");
+//     const candidateDayNum = candidateDate.getDate();
+
+//     // open FG sheet
+//     const fgFile = SpreadsheetApp.openById(INVENTORY_FILE_ID);
+//     const sheet = fgFile.getSheetByName("FG Stock " + candidateMonthName);
+//     if (!sheet) {
+//       const m = `FG Stock sheet not found for ${candidateMonthName}.`;
+//       setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+//       sendAlert("FG Snapshot WARNING: No Updated Inventory", withCtx_(m, contextNote));
+//       if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+//       return;
+//     }
+
+//     const data = sheet.getDataRange().getValues();
+//     if (data.length < 3) {
+//       const m = `FG Stock has insufficient rows for ${candidateMonthName}.`;
+//       setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+//       sendAlert("FG Snapshot WARNING: No Updated Inventory", withCtx_(m, contextNote));
+//       if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+//       return;
+//     }
+
+//     const headers = data[1];
+//     const descCol = headers.indexOf("Description");        // <- Tally SKU (canonical)
+//     if (descCol === -1) {
+//       const m = "'Description' column not found.";
+//       setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+//       sendAlert("FG Snapshot FAILED", withCtx_(m, contextNote));
+//       if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+//       return;
+//     }
+//     const dayCol = headers.findIndex(h => Number.isFinite(Number(h)) && parseInt(h, 10) === candidateDayNum);
+//     if (dayCol === -1) {
+//       const m = `No column for day ${candidateDayNum} in ${candidateMonthName}.`;
+//       setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+//       sendAlert("FG Snapshot WARNING: No Updated Inventory", withCtx_(m, contextNote));
+//       if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+//       return;
+//     }
+//     let hasNums = false;
+//     for (let r = 2; r < data.length; r++) {
+//       const v = data[r][dayCol];
+//       if (typeof v === "number" && !isNaN(v)) { hasNums = true; break; }
+//     }
+//     if (!hasNums) {
+//       const m = `No numeric stock in day ${candidateDayNum} (${candidateMonthName}).`;
+//       setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: 0, note: m });
+//       sendAlert("FG Snapshot WARNING: No Updated Inventory", withCtx_(m, contextNote));
+//       if (allowRetry) scheduleInventoryRetry_(RETRY_DELAY_MINUTES, m);
+//       return;
+//     }
+
+//     // Build snapshot rows — TALLY-SKU keyed
+//     const nowTs = new Date();
+//     const out = [];
+//     const skuPolicyMap = getSkuPolicyMap_(); // optional sheet-based map
+
+//     for (let r = 2; r < data.length; r++) {
+//       const tallySku = (data[r][descCol] || "").toString().trim(); // canonical
+//       if (!tallySku) continue;
+//       const cur = Number(data[r][dayCol]) || 0;
+//       const policy = getPolicyForSku_(tallySku, skuPolicyMap);
+//       const deduct = policyDeduction_(policy);
+//       const avail = Math.max(0, cur - deduct);
+//       out.push([tallySku, todayStr, cur, 0, avail, nowTs]);
+//     }
+
+//     // Overwrite body
+//     if (engSh.getLastRow() > 1) engSh.getRange(2, 1, engSh.getMaxRows() - 1, 6).clearContent();
+//     if (out.length) engSh.getRange(2, 1, out.length, 6).setValues(out);
+
+//     // Formats
+//     engSh.getRange("B2:B").setNumberFormat("dd-mm-yyyy");
+//     engSh.getRange("F2:F").setNumberFormat("dd-mm-yyyy hh:mm:ss");
+
+//     const note = `OK (used ${candidateDayNum} ${candidateMonthName} as last working day)` + (contextNote ? ` | ${contextNote}` : "");
+//     setStatusBox({ date: todayStr, time: fmtTime(new Date()), skus: out.length, note });
+//     sendAlert("FG Snapshot SUCCESS",
+//       withCtx_(`Applied to ${out.length} Tally-SKUs on ${todayStr} using ${candidateDayNum} ${candidateMonthName}.`, contextNote));
+
+//   } catch (e) {
+//     setStatusBox({ date: fmtDate(new Date()), time: fmtTime(new Date()), skus: 0, note: "ERROR: " + e.message });
+//     sendAlert("FG Snapshot ERROR", withCtx_(e.stack || e.message, contextNote));
+//     throw e;
+//   } finally {
+//     lock.releaseLock();
+//   }
+// }
+
+// /****************************************************
+//  * B) SKU Normalization — use skumap sheet (TALLY canonical)
+//  ****************************************************/
+// function _findHeaderIndex_(headerRow, labels) {
+//   const norm = s => String(s||'').toLowerCase().replace(/\s+/g,'').trim();
+//   const H = headerRow.map(norm);
+//   for (const label of labels) {
+//     const i = H.indexOf(norm(label));
+//     if (i !== -1) return i;
+//   }
+//   return -1;
+// }
+
+// /**
+//  * skumap columns (tolerant to variants):
+//  * - Vendor (domain or name)
+//  * - VendorSKU (or Description)
+//  * - InternalSKU (legacy; optional)
+//  * - TallySKU  <-- canonical we will use everywhere
+//  */
+// function loadSkuMap_() {
+//   const ss = SpreadsheetApp.getActiveSpreadsheet();
+//   const sh = ss.getSheetByName("skumap");
+//   const map = { vendor: {}, internalToTally: {} };
+//   if (!sh) return map;
+
+//   const vals = sh.getDataRange().getValues();
+//   if (vals.length < 2) return map;
+//   const header = vals[0];
+
+//   const idx = {
+//     vendor:     _findHeaderIndex_(header, ["Vendor","Domain","Portal"]),
+//     vendorSku:  _findHeaderIndex_(header, ["VendorSKU","Vendor Sku","Vendor Description","Description","Item Desc"]),
+//     internal:   _findHeaderIndex_(header, ["InternalSKU","Internal Sku","Inventory SKU"]),
+//     tally:      _findHeaderIndex_(header, ["TallySKU","Tally Sku","Tally Name","Tally"])
+//   };
+
+//   for (let i = 1; i < vals.length; i++) {
+//     const row = vals[i];
+//     const vendor = (idx.vendor !== -1 ? row[idx.vendor] : "").toString().toLowerCase().trim();
+//     const vendorSku = (idx.vendorSku !== -1 ? row[idx.vendorSku] : "").toString().toLowerCase().trim();
+//     const internal = (idx.internal !== -1 ? row[idx.internal] : "").toString().trim();
+//     const tally    = (idx.tally   !== -1 ? row[idx.tally]   : "").toString().trim();
+//     if (!tally) continue;
+
+//     if (vendor && vendorSku) {
+//       if (!map.vendor[vendor]) map.vendor[vendor] = {};
+//       map.vendor[vendor][vendorSku] = tally;
+//     }
+//     if (internal) {
+//       map.internalToTally[internal.toLowerCase()] = tally;
+//     }
+//   }
+//   return map;
+// }
+
+// /** Map (domain, vendorSkuOrDesc) -> TallySKU (canonical) */
+// function normalizeToTallySKU(domain, vendorSkuOrDesc) {
+//   const skuMap = loadSkuMap_();
+//   const v = (domain || "").toLowerCase();
+//   const vs = (vendorSkuOrDesc || "").toLowerCase().trim();
+//   if (skuMap.vendor[v] && skuMap.vendor[v][vs]) return skuMap.vendor[v][vs];
+//   // if not found, fall back to the raw text (won't break, but availability may be 0)
+//   return (vendorSkuOrDesc || "").toString().trim();
+// }
+
+// /** Map Internal/legacy SKU -> TallySKU */
+// function internalToTallySKU(internalSku) {
+//   const skuMap = loadSkuMap_();
+//   const key = (internalSku || "").toLowerCase().trim();
+//   return skuMap.internalToTally[key] || internalSku;
+// }
+
+// /****************************************************
+//  * C) Availability & PO Decision (Tally keyed)
+//  ****************************************************/
+// function getEngineAvailabilityMap() {
+//   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ENGINE_SHEET_NAME);
+//   if (!sh) throw new Error("Inventory Engine not found.");
+//   const data = sh.getDataRange().getValues();
+//   const idx = { sku: 0, avail: 4 };
+//   const map = {};
+//   for (let i = 1; i < data.length; i++) {
+//     const tallySku = (data[i][idx.sku] || "").toString().trim();
+//     if (!tallySku) continue;
+//     map[tallySku] = Number(data[i][idx.avail]) || 0;
+//   }
+//   return map;
+// }
+// function decidePO(poLines /* [{tallySku, qty, amount}] */, availabilityMap, poTotalAmount) {
+//   if (poTotalAmount < 5000) return { remarks: "Cancel", anyHold: false };
+//   let anyHold = false;
+//   for (const ln of poLines) {
+//     const avail = availabilityMap[ln.tallySku] || 0;
+//     if (Number(ln.qty || 0) > avail) { anyHold = true; break; }
+//   }
+//   return { remarks: anyHold ? "Hold" : "Dispatch", anyHold };
+// }
+
+// /****************************************************
+//  * D) Dispatch + Logs (Tally keyed)
+//  ****************************************************/
+// function updateDailyDispatchSheet(lines, date) {
+//   const ss = SpreadsheetApp.getActiveSpreadsheet();
+//   const sheetName = "Daily Dispatch";
+//   const sh = ensureSheet(ss, sheetName, ["SKU"]);
+//   const dateStr = Utilities.formatDate(date, Session.getScriptTimeZone(), "dd-MM-yyyy");
+
+//   const headers = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].map(h => String(h || ""));
+//   let dateCol = headers.indexOf(dateStr) + 1;
+//   if (dateCol === 0) {
+//     sh.insertColumnAfter(sh.getLastColumn());
+//     dateCol = sh.getLastColumn();
+//     sh.getRange(1, dateCol).setValue(dateStr);
+//   }
+
+//   const data = sh.getDataRange().getValues();
+//   const rowBySku = {};
+//   for (let i = 1; i < data.length; i++) {
+//     const sku = data[i][0];
+//     if (sku) rowBySku[sku] = i + 1;
+//   }
+
+//   lines.forEach(l => {
+//     const sku = l.tallySku || l.sku;
+//     const qty = Number(l.qty || 0);
+//     let row = rowBySku[sku];
+//     if (!row) {
+//       row = sh.getLastRow() + 1;
+//       sh.getRange(row, 1).setValue(sku);
+//     }
+//     const prev = Number(sh.getRange(row, dateCol).getValue()) || 0;
+//     sh.getRange(row, dateCol).setValue(prev + qty);
+//   });
+// }
+
+// function applyDispatchToEngine(poLines, today) {
+//   today = today || new Date();
+//   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ENGINE_SHEET_NAME);
+//   if (!sh) throw new Error("Inventory Engine not found");
+//   const data = sh.getDataRange().getValues();
+//   const idx = { sku: 0, disp: 3, avail: 4, ts: 5 };
+//   const rowBySku = {};
+//   for (let i = 1; i < data.length; i++) {
+//     const sku = (data[i][idx.sku] || "").toString().trim();
+//     if (sku) rowBySku[sku] = i + 1;
+//   }
+
+//   poLines.forEach(l => {
+//     const tallySku = l.tallySku || l.sku;
+//     const row = rowBySku[tallySku];
+//     if (!row) return;
+//     const curDisp = Number(sh.getRange(row, idx.disp + 1).getValue()) || 0;
+//     const curAvail = Number(sh.getRange(row, idx.avail + 1).getValue()) || 0;
+//     const add = Number(l.qty || 0);
+//     sh.getRange(row, idx.disp + 1).setValue(curDisp + add);
+//     sh.getRange(row, idx.avail + 1).setValue(curAvail - add);
+//     sh.getRange(row, idx.ts + 1).setValue(today);
+//   });
+
+//   updateDailyDispatchSheet(poLines, today);
+// }
+
+// function writeDispatchLedger(poNo, poLines, city, state) {
+//   const ss = SpreadsheetApp.getActiveSpreadsheet();
+//   const sh = ensureSheet(ss, LEDGER_SHEET_NAME, ["Timestamp","PO No","SKU","Qty","City","State"]);
+//   const ts = new Date();
+//   const rows = poLines.map(l => [ts, poNo, (l.tallySku || l.sku), Number(l.qty || 0), city || "", state || ""]);
+//   sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+// }
+
+// function writeDailyDispatch(poNo, poLines, today) {
+//   const ss = SpreadsheetApp.getActiveSpreadsheet();
+//   const sh = ensureSheet(ss, "Daily Dispatch (Rows)", ["Date","PO No","SKU","Qty"]);
+//   const rows = poLines.map(l => [
+//     Utilities.formatDate(today, Session.getScriptTimeZone(), "dd-MM-yyyy"),
+//     poNo, (l.tallySku || l.sku), Number(l.qty || 0)
+//   ]);
+//   sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+// }
+
+// /****************************************************
+//  * E) Hold Tracker + Promotion (Tally keyed)
+//  ****************************************************/
+// function writeHoldTracker(poMeta, poLines, reason, availabilityAtDecision) {
+//   const ss = SpreadsheetApp.getActiveSpreadsheet();
+//   const sh = ensureSheet(ss, HOLD_SHEET_NAME, [
+//     "PO No","Q Comm Name","SKU","PO Qty","City","State","Reason","Available at Decision","Remarks Change Date","PO Expiry Date"
+//   ]);
+//   const rows = poLines.map(l => [
+//     poMeta.poNo, poMeta.qcomm || "", (l.tallySku || l.sku), Number(l.qty || 0),
+//     poMeta.city || "", poMeta.state || "",
+//     reason || "Shortage", availabilityAtDecision || "", "", poMeta.expiry || ""
+//   ]);
+//   sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+// }
+
+// // Promote a PO from Hold → Dispatch using Sheet2 columns
+// function promoteHoldToDispatch(poNo) {
+//   const ss = SpreadsheetApp.getActiveSpreadsheet();
+//   const sheet2 = ss.getSheetByName("Sheet2");
+//   if (!sheet2) throw new Error("Sheet2 not found");
+
+//   const rows = sheet2.getDataRange().getValues();
+//   const poLines = [];
+
+//   for (let i = 1; i < rows.length; i++) {
+//     if (rows[i][1] === poNo && rows[i][21] === "Hold") {
+//       const tallySku = rows[i][6];   // Internal SKU column now holds Tally SKU
+//       const qty = rows[i][12];       // Dispatch Qty
+//       poLines.push({ tallySku, qty });
+//       sheet2.getRange(i + 1, 22).setValue("Dispatch");
+//     }
+//   }
+
+//   applyDispatchToEngine(poLines, new Date());
+// }
+
+// /****************************************************
+//  * F) Policy helpers (optional)
+//  ****************************************************/
+// function normalizeKey_(s) { return String(s || "").toLowerCase().replace(/\s+/g, " ").trim(); }
+
+// function getSkuPolicyMap_() {
+//   const ss = SpreadsheetApp.getActiveSpreadsheet();
+//   const sh = ss.getSheetByName("SKU Policy");
+//   const map = {};
+//   if (!sh) return map;
+//   const vals = sh.getDataRange().getValues();
+//   for (let i = 1; i < vals.length; i++) {
+//     const sku = (vals[i][0] || "").toString().trim();
+//     const pol = (vals[i][1] || "").toString().trim().toUpperCase();
+//     if (!sku) continue;
+//     if (pol === "LOW_SUGAR" || pol === "ZERO_SUGAR" || pol === "GOOD_TRIP") {
+//       map[normalizeKey_(sku)] = pol;
+//     }
+//   }
+//   return map;
+// }
+// function inferPolicyFromName_(sku) {
+//   const s = normalizeKey_(sku);
+//   if (s.includes("low sugar"))  return "LOW_SUGAR";
+//   if (s.includes("zero sugar")) return "ZERO_SUGAR";
+//   if (s.includes("good trip"))  return "GOOD_TRIP";
+//   return "";
+// }
+// function policyDeduction_(policy) {
+//   switch ((policy || "").toUpperCase()) {
+//     case "LOW_SUGAR":  return 600;
+//     case "ZERO_SUGAR": return 300;
+//     case "GOOD_TRIP":  return 180;
+//     default:           return 0;
+//   }
+// }
+// function getPolicyForSku_(sku, policyMap) {
+//   const byMap = policyMap[normalizeKey_(sku)];
+//   return byMap || inferPolicyFromName_(sku);
+// }
+
